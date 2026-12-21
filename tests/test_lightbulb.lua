@@ -208,4 +208,45 @@ T["lightbulb util"]["clear_render handles invalid buffer without error"] = funct
     h.eq(true, result)
 end
 
+T["lightbulb util"]["LspAttach uses args.buf and un_autocmd cleans per-buffer augroup"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup({ lightbulb = { enable = true } })
+        local util = require("LspUI.lightbulb.util")
+        util.autocmd()
+
+        local buf_cur = vim.api.nvim_get_current_buf()
+        local buf_other = vim.api.nvim_create_buf(false, true)
+
+        vim.api.nvim_exec_autocmds("LspAttach", {
+            buffer = buf_other,
+            data = { client_id = 1 },
+        })
+
+        local has_other_before = pcall(
+            vim.api.nvim_get_autocmds,
+            { group = "Lspui_lightBulb_" .. tostring(buf_other) }
+        )
+        local has_cur_before = pcall(
+            vim.api.nvim_get_autocmds,
+            { group = "Lspui_lightBulb_" .. tostring(buf_cur) }
+        )
+
+        util.un_autocmd()
+
+        local has_other_after = pcall(
+            vim.api.nvim_get_autocmds,
+            { group = "Lspui_lightBulb_" .. tostring(buf_other) }
+        )
+
+        return {
+            has_other_before = has_other_before,
+            has_cur_before = has_cur_before,
+            has_other_after = has_other_after,
+        }
+    ]])
+    h.eq(true, result.has_other_before)
+    h.eq(false, result.has_cur_before)
+    h.eq(false, result.has_other_after)
+end
+
 return T
