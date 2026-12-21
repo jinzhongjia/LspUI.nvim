@@ -52,12 +52,16 @@ end
 --- @param cursor_pos integer
 --- @return string[]
 local function complete(arg_lead, cmd_line, cursor_pos)
-    -- Parse command line: "LspUI subcmd arg1 arg2..."
-    local parts = vim.split(cmd_line, "%s+", { trimempty = false })
+    -- Parse command line up to cursor: "LspUI subcmd arg1 arg2..."
+    local before_cursor = cmd_line:sub(1, cursor_pos)
+    local trailing_space = before_cursor:match("%s$") ~= nil
+    local parts =
+        vim.split(vim.trim(before_cursor), "%s+", { trimempty = true })
     -- parts[1] = "LspUI", parts[2] = subcmd, parts[3+] = args
+    local token_idx = #parts + (trailing_space and 1 or 0)
 
     -- Completing subcommand
-    if #parts <= 2 then
+    if token_idx <= 2 then
         return filter_by_prefix(get_sorted_commands(), arg_lead)
     end
 
@@ -96,8 +100,7 @@ function M.init()
         end
 
         -- Pass remaining arguments to the command (LuaJIT uses unpack)
-        local cmd_args = { unpack(fargs, 2) }
-        local ok, err = pcall(cmd_entry.run, unpack(cmd_args))
+        local ok, err = pcall(cmd_entry.run, unpack(fargs, 2))
         if not ok then
             notify.Error(
                 string.format(

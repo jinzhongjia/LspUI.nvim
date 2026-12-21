@@ -1,15 +1,16 @@
 local M = {}
 
+local severity_map = {
+    [1] = "DiagnosticFloatingError",
+    [2] = "DiagnosticFloatingWarn",
+    [3] = "DiagnosticFloatingInfo",
+    [4] = "DiagnosticFloatingHint",
+}
+
 --- @param severity integer
 --- @return string
 function M.severity_to_highlight(severity)
-    local map = {
-        [1] = "DiagnosticFloatingError",
-        [2] = "DiagnosticFloatingWarn",
-        [3] = "DiagnosticFloatingInfo",
-        [4] = "DiagnosticFloatingHint",
-    }
-    return map[severity] or "DiagnosticFloatingError"
+    return severity_map[severity] or "DiagnosticFloatingError"
 end
 
 --- @param str string
@@ -115,7 +116,7 @@ function M.format_diagnostic(diagnostic, opts)
     local highlights = {}
 
     local messages = vim.split(
-        diagnostic.message,
+        diagnostic.message or "",
         "[\n;]",
         { plain = false, trimempty = true }
     )
@@ -201,8 +202,8 @@ function M.calculate_dimensions(lines, max_width_ratio, screen_width)
         end
     end
 
-    local max_allowed = math.floor(screen_width * max_width_ratio)
-    local width = math.min(max_width, max_allowed)
+    local max_allowed = math.max(1, math.floor(screen_width * max_width_ratio))
+    local width = math.max(1, math.min(max_width, max_allowed))
 
     local height = 0
     for _, line in ipairs(lines) do

@@ -186,4 +186,26 @@ T["lightbulb config"]["respects is_cached setting"] = function()
     h.eq(false, result)
 end
 
+T["lightbulb module"]["init followed immediately by deinit does not error"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup({ lightbulb = { enable = true } })
+        local lightbulb = require("LspUI.lightbulb")
+        local global = require("LspUI.global")
+        lightbulb.init()
+        lightbulb.deinit()
+        vim.wait(50)
+        return #vim.fn.sign_getdefined(global.lightbulb.sign_name)
+    ]])
+    h.eq(0, result)
+end
+
+T["lightbulb util"]["clear_render handles invalid buffer without error"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup()
+        local util = require("LspUI.lightbulb.util")
+        return pcall(util.clear_render, 999999)
+    ]])
+    h.eq(true, result)
+end
+
 return T

@@ -41,8 +41,8 @@ function ClassLspFeature:Init()
 
     -- 注册命令（如果配置允许）
     if feature_options.command_enable == true then
-        command.register_command(self.name, function(callback)
-            self:Run(callback)
+        command.register_command(self.name, function()
+            self:Run()
         end, {})
     end
 
@@ -108,7 +108,7 @@ function ClassLspFeature:Run(callback)
 
     -- 检查是否有可用客户端
     if not clients or #clients < 1 then
-        if callback then
+        if type(callback) == "function" then
             callback()
         else
             notify.Warn(string.format("No client supports %s!", self.name))
@@ -129,19 +129,13 @@ function ClassLspFeature:Run(callback)
     local params =
         self:MakeParams(api.nvim_get_current_win(), clients[1].offset_encoding)
 
-    -- 使用延迟加载避免循环引用
-    vim.defer_fn(function()
-        -- 延迟加载 interface 模块
-        local interface = require("LspUI.interface")
-        -- 使用安全的方式获取方法名
-        if ClassLsp and ClassLsp.methods and ClassLsp.methods[self.name] then
-            local method_name = ClassLsp.methods[self.name].name
-            -- 调用接口
-            interface.go(method_name, current_buffer, params)
-        else
-            notify.Error("Unable to find LSP method: " .. self.name)
-        end
-    end, 0)
+    local interface = require("LspUI.interface")
+    if ClassLsp and ClassLsp.methods and ClassLsp.methods[self.name] then
+        local method_name = ClassLsp.methods[self.name].name
+        interface.go(method_name, current_buffer, params)
+    else
+        notify.Error("Unable to find LSP method: " .. self.name)
+    end
 end
 
 return ClassLspFeature

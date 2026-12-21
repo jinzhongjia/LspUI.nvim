@@ -388,4 +388,105 @@ T["ClassMainView"]["border stays above statusline after resizing"] = function()
     h.eq("STATUS", table.concat(screen[16]):sub(1, 6))
 end
 
+T["ClassView"]["BufOption sets options before Render"] = function()
+    local result = child.lua([[
+        local ClassView = require("LspUI.layer.view")
+        local view = ClassView:New(true)
+            :BufOption("filetype", "LspUI-test")
+            :BufOption("modifiable", false)
+            :BufOption("bufhidden", "wipe")
+        local buf = view:GetBufID()
+        return {
+            filetype = vim.bo[buf].filetype,
+            modifiable = vim.bo[buf].modifiable,
+            bufhidden = vim.bo[buf].bufhidden,
+        }
+    ]])
+    h.eq("LspUI-test", result.filetype)
+    h.eq(false, result.modifiable)
+    h.eq("wipe", result.bufhidden)
+end
+
+T["ClassView"]["BindView called repeatedly destroys cleanly"] = function()
+    local result = child.lua([[
+        local ClassView = require("LspUI.layer.view")
+        local a = ClassView:New(true)
+            :Size(10, 2):Relative("editor"):Pos(1, 1):Render()
+        local b = ClassView:New(true)
+            :Size(10, 2):Relative("editor"):Pos(4, 1):Render()
+        local win_a = a:GetWinID()
+        local win_b = b:GetWinID()
+        a:BindView(b)
+        a:BindView(b)
+        a:BindView(b)
+        a:Destroy()
+        return {
+            a_valid = vim.api.nvim_win_is_valid(win_a),
+            b_valid = vim.api.nvim_win_is_valid(win_b),
+        }
+    ]])
+    h.eq(false, result.a_valid)
+    h.eq(false, result.b_valid)
+end
+
+T["ClassView"]["nil buffer methods do not error"] = function()
+    local result = child.lua([[
+        local ClassView = require("LspUI.layer.view")
+        local view = ClassView:New(false)
+        local ok = pcall(function()
+            view:BufContent(0, -1, { "x" })
+                :BufOption("modifiable", false)
+                :KeyMap("n", "q", function() end, "quit")
+                :BufAutoCmd("WinLeave", nil, function() end, "leave")
+                :Render()
+        end)
+        return {
+            ok = ok,
+            valid = view:Valid(),
+        }
+    ]])
+    h.eq(true, result.ok)
+    h.eq(false, result.valid)
+end
+
+T["ClassMainView"]["SaveKeyMappings and RestoreKeyMappings isolate buffer-local maps"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup()
+        local ClassMainView = require("LspUI.layer.main_view")
+        local mv = ClassMainView:New(false)
+        local key = require("LspUI.config").options.pos_keybind.main.back
+
+        vim.keymap.set("n", key, function() return "global" end, { desc = "global map" })
+        local buf_a = vim.api.nvim_create_buf(false, true)
+        local buf_b = vim.api.nvim_create_buf(false, true)
+        vim.keymap.set("n", key, function() return "buf_a" end, { buffer = buf_a, desc = "buf_a map" })
+
+        vim.api.nvim_set_current_buf(buf_b)
+        mv:SaveKeyMappings(buf_a)
+        vim.keymap.set("n", key, function() return "override" end, { buffer = buf_a, desc = "override" })
+        mv:RestoreKeyMappings(buf_a)
+
+        mv:SaveKeyMappings(buf_b)
+        vim.keymap.set("n", key, function() return "override_b" end, { buffer = buf_b, desc = "override_b" })
+        mv:RestoreKeyMappings(buf_b)
+
+        local map_a = vim.api.nvim_buf_call(buf_a, function()
+            return vim.fn.maparg(key, "n", false, true)
+        end)
+        local map_b = vim.api.nvim_buf_call(buf_b, function()
+            return vim.fn.maparg(key, "n", false, true)
+        end)
+        return {
+            a_buffer = map_a.buffer,
+            a_desc = map_a.desc,
+            b_buffer = map_b.buffer,
+            b_desc = map_b.desc,
+        }
+    ]])
+    h.eq(1, result.a_buffer)
+    h.eq("buf_a map", result.a_desc)
+    h.eq(0, result.b_buffer)
+    h.eq("global map", result.b_desc)
+end
+
 return T

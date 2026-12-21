@@ -16,6 +16,7 @@ local tools = require("LspUI.layer.tools")
 --- @field private _enter_lock boolean
 --- @field private _autocmd_group integer|nil
 --- @field private _key_bindings table|nil
+--- @field private _request_id integer
 local ClassHover = {
     _view = nil,
     _hover_tuples = {},
@@ -23,13 +24,17 @@ local ClassHover = {
     _enter_lock = false,
     _autocmd_group = nil,
     _key_bindings = nil,
+    _request_id = 0,
 }
 
 ClassHover.__index = ClassHover
 
 --- @return ClassHover
 function ClassHover:New()
-    local obj = {}
+    local obj = {
+        _hover_tuples = {},
+        _request_id = 0,
+    }
     setmetatable(obj, self)
     return obj
 end
@@ -122,7 +127,7 @@ end
 
 --- Create a hover buffer from markdown lines
 --- @param markdown_lines string[]
---- @return integer buffer_id
+--- @return integer|nil buffer_id
 --- @return integer width
 --- @return integer height
 local function create_hover_buffer(markdown_lines)
@@ -135,6 +140,9 @@ local function create_hover_buffer(markdown_lines)
     width = math.max(width, 1)
 
     markdown_lines = normalize_markdown(markdown_lines, width)
+    if #markdown_lines == 0 then
+        return nil, 0, 0
+    end
 
     local new_buffer = api.nvim_create_buf(false, true)
     api.nvim_buf_set_lines(new_buffer, 0, -1, true, markdown_lines)
@@ -283,15 +291,40 @@ function ClassHover:GetHovers(clients, buffer_id, callback)
         return
     end
 
-    self._hover_tuples = {}
-    local params = lsp.util.make_position_params(0, clients[1].offset_encoding)
+    -- 回收上一次请求中未显示的 buffer
+    local active_buf = self._view and self._view:GetBufID() or nil
+    for _, tuple in ipairs(self._hover_tuples or {}) do
+        if
+            tuple.buffer_id ~= active_buf
+            and api.nvim_buf_is_valid(tuple.buffer_id)
+        then
+            pcall(api.nvim_buf_delete, tuple.buffer_id, { force = true })
+        end
+    end
+
+    self._request_id = (self._request_id or 0) + 1
+    local request_id = self._request_id
+    local results = {}
     local pending = #clients
 
+    local function finish_one()
+        pending = pending - 1
+        if pending == 0 and request_id == self._request_id then
+            self._hover_tuples = results
+            callback(results)
+        end
+    end
+
     for _, client in ipairs(clients) do
-        client:request(
+        local params = lsp.util.make_position_params(0, client.offset_encoding)
+        local ok = client:request(
             hover_feature,
             params,
             function(err, result, _, lsp_config)
+                if request_id ~= self._request_id then
+                    return
+                end
+
                 lsp_config = lsp_config or {}
 
                 if err and lsp_config.silent ~= true then
@@ -310,21 +343,23 @@ function ClassHover:GetHovers(clients, buffer_id, callback)
                         )
                     local buf, width, height =
                         create_hover_buffer(markdown_lines)
-                    table.insert(self._hover_tuples, {
-                        client = client,
-                        buffer_id = buf,
-                        width = width,
-                        height = height,
-                    })
+                    if buf then
+                        table.insert(results, {
+                            client = client,
+                            buffer_id = buf,
+                            width = width,
+                            height = height,
+                        })
+                    end
                 end
 
-                pending = pending - 1
-                if pending == 0 then
-                    callback(self._hover_tuples)
-                end
+                finish_one()
             end,
             buffer_id
         )
+        if not ok then
+            finish_one()
+        end
     end
 end
 
@@ -349,6 +384,11 @@ end
 function ClassHover:Render(hover_tuple, total, options)
     options = options or {}
     self._current_index = 1
+
+    if self._view and self._view:Valid() then
+        self._view:Destroy()
+        self._view = nil
+    end
 
     local title = total > 1 and string.format("hover[1/%d]", total) or "hover"
     fit_width(hover_tuple, title)
@@ -524,8 +564,11 @@ end
 --- @param callback fun()
 function ClassHover:EnterWithLock(callback)
     self._enter_lock = true
-    callback()
+    local ok, err = pcall(callback)
     self._enter_lock = false
+    if not ok then
+        error(err)
+    end
 end
 
 --- @return boolean

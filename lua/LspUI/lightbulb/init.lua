@@ -18,6 +18,9 @@ function M.init()
     is_initialized = true
 
     vim.schedule(function()
+        if not is_initialized then
+            return
+        end
         -- register sign, should only be called once
         util.register_sign()
 

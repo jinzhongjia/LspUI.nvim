@@ -104,70 +104,60 @@ function M.extract_line_highlights(source_buf, source_line)
     -- 遍历所有树（支持注入的语言）
     for _, tree in ipairs(trees) do
         local root = tree:root()
-        if not root then
-            goto continue
-        end
+        if root then
+            -- 重要优化：iter_captures 的第4和第5个参数指定了行范围
+            -- 这会让 Treesitter 只遍历与该行相交的节点，而不是整个树
+            local iter_ok, iter = pcall(
+                query.iter_captures,
+                query,
+                root,
+                source_buf,
+                source_line,
+                source_line + 1
+            )
+            if iter_ok then
+                for id, node, metadata in iter do
+                    -- 快速获取节点范围
+                    local range_ok, start_row, start_col, end_row, end_col =
+                        pcall(node.range, node)
+                    local capture_name = query.captures[id]
+                    -- 提前过滤：如果节点完全不在当前行，跳过
+                    -- 注意：iter_captures 已经做了部分过滤，但可能包含跨行节点
+                    if
+                        range_ok
+                        and capture_name
+                        and end_row >= source_line
+                        and start_row <= source_line
+                    then
+                        -- 计算在当前行的实际列范围
+                        local actual_start_col = start_row == source_line
+                                and start_col
+                            or 0
+                        local actual_end_col = end_row == source_line
+                                and end_col
+                            or #line_text
 
-        -- 重要优化：iter_captures 的第4和第5个参数指定了行范围
-        -- 这会让 Treesitter 只遍历与该行相交的节点，而不是整个树
-        local iter_ok, iter = pcall(
-            query.iter_captures,
-            query,
-            root,
-            source_buf,
-            source_line,
-            source_line + 1
-        )
-        if not iter_ok then
-            goto continue
-        end
+                        if actual_start_col < actual_end_col then
+                            -- 提取优先级（如果有）
+                            local priority = 100
+                            if
+                                type(metadata) == "table"
+                                and type(metadata.priority) == "number"
+                            then
+                                priority = metadata.priority
+                            end
 
-        for id, node, metadata in iter do
-            -- 快速获取节点范围
-            local range_ok, start_row, start_col, end_row, end_col =
-                pcall(node.range, node)
-            if not range_ok then
-                goto continue_capture
-            end
-
-            -- 提前过滤：如果节点完全不在当前行，跳过
-            -- 注意：iter_captures 已经做了部分过滤，但可能包含跨行节点
-            if end_row < source_line or start_row > source_line then
-                goto continue_capture
-            end
-
-            local capture_name = query.captures[id]
-            if not capture_name then
-                goto continue_capture
-            end
-
-            -- 计算在当前行的实际列范围
-            local actual_start_col = start_row == source_line and start_col or 0
-            local actual_end_col = end_row == source_line and end_col
-                or #line_text
-
-            if actual_start_col < actual_end_col then
-                -- 提取优先级（如果有）
-                local priority = 100
-                if
-                    type(metadata) == "table"
-                    and type(metadata.priority) == "number"
-                then
-                    priority = metadata.priority
+                            table.insert(highlights, {
+                                hl_group = "@" .. capture_name,
+                                start_col = actual_start_col,
+                                end_col = actual_end_col,
+                                priority = priority,
+                            })
+                        end
+                    end
                 end
-
-                table.insert(highlights, {
-                    hl_group = "@" .. capture_name,
-                    start_col = actual_start_col,
-                    end_col = actual_end_col,
-                    priority = priority,
-                })
             end
-
-            ::continue_capture::
         end
-
-        ::continue::
     end
 
     -- 按优先级和位置排序
@@ -199,7 +189,8 @@ function M.extract_text_highlights(lang, text)
         return {}
     end
 
-    local key = lang .. "\0" .. text
+    local ts_lang = vim.treesitter.language.get_lang(lang) or lang
+    local key = ts_lang .. "\0" .. text
     local cached = text_cache[key]
     if cached then
         return cached
@@ -207,17 +198,18 @@ function M.extract_text_highlights(lang, text)
 
     local highlights = {}
 
-    local lang_ok = pcall(vim.treesitter.language.add, lang)
+    local lang_ok = pcall(vim.treesitter.language.add, ts_lang)
     if not lang_ok then
         return highlights
     end
-    local query_ok, query = pcall(vim.treesitter.query.get, lang, "highlights")
+    local query_ok, query =
+        pcall(vim.treesitter.query.get, ts_lang, "highlights")
     if not query_ok or not query then
         return highlights
     end
 
     local parser_ok, parser =
-        pcall(vim.treesitter.get_string_parser, text, lang)
+        pcall(vim.treesitter.get_string_parser, text, ts_lang)
     if not parser_ok or not parser then
         return highlights
     end
@@ -356,6 +348,10 @@ function M.apply_highlights(
     source_line,
     source_col_offset
 )
+    if not api.nvim_buf_is_valid(target_buf) then
+        return false
+    end
+
     source_col_offset = source_col_offset or 0
 
     local highlights = M.extract_line_highlights(source_buf, source_line)
@@ -365,12 +361,14 @@ function M.apply_highlights(
     end
 
     -- 获取目标行的实际文本，用于确定有效范围
-    local target_line_text = api.nvim_buf_get_lines(
+    local line_ok, target_lines = pcall(
+        api.nvim_buf_get_lines,
         target_buf,
         target_line,
         target_line + 1,
         false
-    )[1]
+    )
+    local target_line_text = line_ok and target_lines and target_lines[1]
     if not target_line_text then
         return false
     end

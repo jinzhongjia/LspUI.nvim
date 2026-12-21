@@ -263,4 +263,20 @@ T["command module"]["command error handling"] = function()
     h.eq(true, result.contains_failed)
 end
 
+T["command module"]["completion handles leading whitespace"] = function()
+    local result = child.lua([[
+        local command = require("LspUI.command")
+        command.init()
+        command.register_command("hover", function() end, {})
+        command.register_command("diagnostic", function() end, { "next", "prev" })
+        return {
+            sub = vim.fn.getcompletion("  LspUI ho", "cmdline"),
+            args = vim.fn.getcompletion("  LspUI diagnostic ", "cmdline"),
+        }
+    ]])
+    h.eq(true, vim.tbl_contains(result.sub, "hover"))
+    h.eq(true, vim.tbl_contains(result.args, "next"))
+    h.eq(true, vim.tbl_contains(result.args, "prev"))
+end
+
 return T

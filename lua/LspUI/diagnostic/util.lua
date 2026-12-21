@@ -77,8 +77,9 @@ local function render_diagnostic(diagnostic, index, total, opts)
         max_width = math.max(max_width, fn.strdisplaywidth(line))
     end
 
-    local max_allowed_width = math.floor(tools.get_max_width() * opts.max_width)
-    local width = math.min(max_width, max_allowed_width)
+    local max_allowed_width =
+        math.max(1, math.floor(tools.get_max_width() * opts.max_width))
+    local width = math.max(1, math.min(max_width, max_allowed_width))
 
     local footer = ""
     if opts.show_source and diagnostic.source then
@@ -110,6 +111,12 @@ local function render_diagnostic(diagnostic, index, total, opts)
     end
 
     local height = tools.compute_height_for_windows(lines, width)
+    height =
+        math.min(math.max(1, height), math.max(1, tools.get_max_height() - 4))
+
+    local title = total > 1
+            and string.format("diagnostic [%d/%d]", index, total)
+        or "diagnostic"
 
     view:Updates(function()
         view:Size(width, height)
@@ -120,21 +127,9 @@ local function render_diagnostic(diagnostic, index, total, opts)
             :Relative("cursor")
             :Pos(1, 1)
             :Style("minimal")
+            :Title(title, "right")
+            :Footer(footer, "right")
     end)
-
-    -- Set title
-    if total > 1 then
-        view:Title(string.format("diagnostic [%d/%d]", index, total), "right")
-    else
-        view:Title("diagnostic", "right")
-    end
-
-    -- Set footer with source
-    if footer ~= "" then
-        view:Footer(footer, "right")
-    else
-        view:Footer("", "right")
-    end
 
     return view, is_new
 end
@@ -172,8 +167,18 @@ end
 --- @param diagnostic vim.Diagnostic
 local function jump_to_diagnostic(diagnostic)
     local win = api.nvim_get_current_win()
+    local buf = api.nvim_win_get_buf(win)
+    local line_count = math.max(1, api.nvim_buf_line_count(buf))
+    local target_line = math.min(math.max(1, diagnostic.lnum + 1), line_count)
+    local line_text = api.nvim_buf_get_lines(
+        buf,
+        target_line - 1,
+        target_line,
+        false
+    )[1] or ""
+    local target_col = math.min(math.max(0, diagnostic.col), #line_text)
     vim.cmd("normal! m'")
-    api.nvim_win_set_cursor(win, { diagnostic.lnum + 1, diagnostic.col })
+    api.nvim_win_set_cursor(win, { target_line, target_col })
     vim.cmd("normal! m'")
 end
 
@@ -318,7 +323,10 @@ end
 function M.autocmd(buffer_id)
     clean_autocmds()
 
-    if not (diagnostic_view and diagnostic_view:Valid()) then
+    if
+        not api.nvim_buf_is_valid(buffer_id)
+        or not (diagnostic_view and diagnostic_view:Valid())
+    then
         return
     end
 
@@ -348,7 +356,8 @@ function M.autocmd(buffer_id)
         group = group,
         callback = function(event)
             -- The jump's delayed CursorMoved must not close its own float.
-            if event.event ~= "InsertEnter"
+            if
+                event.event ~= "InsertEnter"
                 and api.nvim_get_current_win() == source_win
             then
                 local position = api.nvim_win_get_cursor(source_win)

@@ -65,6 +65,12 @@ function M.run()
         current_buffer,
         is_visual,
         function(action_tuples)
+            if
+                not api.nvim_buf_is_valid(current_buffer)
+                or api.nvim_get_current_buf() ~= current_buffer
+            then
+                return
+            end
             util.render(action_tuples)
         end
     )

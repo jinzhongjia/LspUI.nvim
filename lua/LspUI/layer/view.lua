@@ -60,7 +60,7 @@ end
 
 --- @return ClassView
 function ClassView:Render()
-    if not self:Valid() then
+    if not self:Valid() and self:BufValid() then
         self._windowId =
             api.nvim_open_win(self._attachBuffer, self._enter, self._config)
     end
@@ -71,9 +71,7 @@ end
 --- @return ClassView
 function ClassView:Relative(relative)
     self._config.relative = relative
-    if self:Valid() then
-        api.nvim_win_set_config(self._windowId, self._config)
-    end
+    self:update()
     return self
 end
 
@@ -84,14 +82,28 @@ function ClassView:Destroy()
         return self
     end
 
-    if self._closeEvent then
-        self._closeEvent()
-    end
+    local win_id = self._windowId
+    local close_event = self._closeEvent
+    local binded = self._bindedView
 
-    api.nvim_win_close(self._windowId, true)
     self._windowId = nil
     self._attachBuffer = nil
-    self._bindedView = nil -- 清除绑定引用
+    self._bindedView = nil
+
+    if close_event then
+        pcall(close_event)
+    end
+
+    if binded then
+        binded._bindedView = nil
+        if binded:Valid() then
+            binded:Destroy()
+        end
+    end
+
+    if win_id and api.nvim_win_is_valid(win_id) then
+        pcall(api.nvim_win_close, win_id, true)
+    end
 
     return self
 end
@@ -279,7 +291,7 @@ end
 --- @param value any
 --- @return ClassView
 function ClassView:BufOption(name, value)
-    if not self:Valid() then
+    if not self:BufValid() then
         return self
     end
     api.nvim_set_option_value(name, value, { buf = self._attachBuffer })
@@ -295,13 +307,36 @@ function ClassView:Focus()
     return self
 end
 
+--- 固定窗口绑定的 buffer
+--- @return ClassView
+function ClassView:PinBuffer()
+    if not self:Valid() then
+        return self
+    end
+    api.nvim_set_option_value("winfixbuf", true, { win = self._windowId })
+    return self
+end
+
+--- 解除窗口绑定的 buffer 固定
+--- @return ClassView
+function ClassView:UnPinBuffer()
+    if not self:Valid() then
+        return self
+    end
+    api.nvim_set_option_value("winfixbuf", false, { win = self._windowId })
+    return self
+end
+
 -- 将回调里面的更新操作压缩为依次执行
 --- @param cb fun()
 --- @return ClassView
 function ClassView:Updates(cb)
     self._stop_update = true
-    cb()
+    local ok, err = pcall(cb)
     self._stop_update = false
+    if not ok then
+        error(err)
+    end
     self:update()
     return self
 end
@@ -311,8 +346,7 @@ end
 --- @param content string[]
 --- @return ClassView
 function ClassView:BufContent(start, end_, content)
-    local invalid = not api.nvim_buf_is_valid(self._attachBuffer)
-    if invalid then
+    if not self:BufValid() then
         return self
     end
     api.nvim_buf_set_lines(self._attachBuffer, start, end_, true, content)
@@ -322,8 +356,7 @@ end
 --- @param cb fun()
 --- @return ClassView
 function ClassView:BufCall(cb)
-    local invalid = not api.nvim_buf_is_valid(self._attachBuffer)
-    if invalid then
+    if not self:BufValid() then
         return self
     end
 
@@ -337,21 +370,15 @@ end
 --- @param desc string
 --- @return ClassView
 function ClassView:KeyMap(mode, key, cb, desc)
-    local invalid = not api.nvim_buf_is_valid(self._attachBuffer)
-    if invalid then
+    if not self:BufValid() then
         return self
     end
-    api.nvim_buf_set_keymap(self._attachBuffer, mode, key, "", {
+    vim.keymap.set(mode, key, cb, {
+        buffer = self._attachBuffer,
         nowait = true,
-        noremap = true,
-        callback = cb,
+        silent = true,
         desc = command_desc(desc),
     })
-    return self
-end
-
---- @return ClassView
-function ClassView:AutoCmd()
     return self
 end
 
@@ -361,8 +388,7 @@ end
 --- @param desc string
 --- @return ClassView
 function ClassView:BufAutoCmd(event, group, cb, desc)
-    local invalid = not api.nvim_buf_is_valid(self._attachBuffer)
-    if invalid then
+    if not self:BufValid() then
         return self
     end
 
@@ -383,45 +409,9 @@ function ClassView:BindView(view)
         return self
     end
 
-    -- 建立双向绑定关系
+    -- 建立双向绑定关系（Destroy 会直接处理 _bindedView，避免多层闭包嵌套）
     self._bindedView = view
     view._bindedView = self
-
-    -- 保存双方原有的关闭事件（对称处理）
-    local originalCloseEvent_self = self._closeEvent
-    local originalCloseEvent_view = view._closeEvent
-
-    -- 为 self 设置关闭事件
-    self._closeEvent = function()
-        -- 先执行原有的关闭事件
-        if originalCloseEvent_self then
-            originalCloseEvent_self()
-        end
-
-        -- 如果绑定的视图存在且有效，则销毁它
-        if self._bindedView and self._bindedView:Valid() then
-            local bindedView = self._bindedView
-            self._bindedView = nil -- 清除绑定关系，防止循环调用
-            bindedView._bindedView = nil -- 清除对方的绑定关系
-            bindedView:Destroy()
-        end
-    end
-
-    -- 为 view 设置关闭事件（对称处理，保留原有事件）
-    view._closeEvent = function()
-        -- 先执行原有的关闭事件
-        if originalCloseEvent_view then
-            originalCloseEvent_view()
-        end
-
-        -- 如果绑定的视图存在且有效，则销毁它
-        if view._bindedView and view._bindedView:Valid() then
-            local bindedView = view._bindedView
-            view._bindedView = nil -- 清除绑定关系，防止循环调用
-            bindedView._bindedView = nil -- 清除对方的绑定关系
-            bindedView:Destroy()
-        end
-    end
 
     return self
 end

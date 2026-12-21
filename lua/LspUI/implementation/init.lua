@@ -1,6 +1,5 @@
 -- lua/LspUI/implementation/init.lua
 local ClassLspFeature = require("LspUI.layer.lsp_feature")
-local command = require("LspUI.command")
 local config = require("LspUI.config")
 
 -- 创建功能实例
@@ -15,13 +14,8 @@ function M.init()
         return
     end
 
-    -- 调用功能初始化
+    -- 调用功能初始化（内部已按 command_enable 注册命令）
     feature:Init()
-
-    -- 注册命令(如果配置允许)
-    if config.options.implementation.command_enable then
-        command.register_command("implementation", M.run, {})
-    end
 end
 
 -- 运行函数

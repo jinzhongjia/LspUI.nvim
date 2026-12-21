@@ -69,6 +69,10 @@ end
 --- @param newBuffer integer
 --- @return ClassMainView
 function ClassMainView:SwitchBuffer(newBuffer)
+    if not newBuffer or not api.nvim_buf_is_valid(newBuffer) then
+        return self
+    end
+
     -- 清除当前缓冲区的高亮
     if self:Valid() and self._attachBuffer then
         self:ClearHighlight()
@@ -222,11 +226,20 @@ function ClassMainView:SaveKeyMappings(buf_id)
         config.options.pos_keybind.main.hide_secondary,
     }
 
-    self._keymap_history[buf_id] = {}
+    local saved = {}
+    api.nvim_buf_call(buf_id, function()
+        for _, key in ipairs(keybinds) do
+            local map_info = vim.fn.maparg(key, "n", false, true)
+            -- 只保存 buffer 局部映射，避免把全局映射误写回 buffer 局部映射
+            if not vim.tbl_isempty(map_info) and map_info.buffer == 1 then
+                saved[key] = map_info
+            else
+                saved[key] = false
+            end
+        end
+    end)
 
-    for _, key in ipairs(keybinds) do
-        self._keymap_history[buf_id][key] = vim.fn.maparg(key, "n", false, true)
-    end
+    self._keymap_history[buf_id] = saved
 
     return self
 end
@@ -243,15 +256,18 @@ function ClassMainView:RestoreKeyMappings(buf_id)
         return self
     end
 
-    for key, map_info in pairs(self._keymap_history[buf_id]) do
-        -- 先删除当前映射
-        pcall(api.nvim_buf_del_keymap, buf_id, "n", key)
+    local saved = self._keymap_history[buf_id]
+    api.nvim_buf_call(buf_id, function()
+        for key, map_info in pairs(saved) do
+            -- 先删除当前 buffer 局部映射
+            pcall(api.nvim_buf_del_keymap, buf_id, "n", key)
 
-        -- 如果有原始映射，则恢复
-        if not vim.tbl_isempty(map_info) then
-            vim.fn.mapset("n", false, map_info)
+            -- 如果有原始 buffer 局部映射，则在目标 buffer 上恢复
+            if type(map_info) == "table" and not vim.tbl_isempty(map_info) then
+                vim.fn.mapset("n", false, map_info)
+            end
         end
-    end
+    end)
 
     -- 清理存储
     self._keymap_history[buf_id] = nil
@@ -284,21 +300,29 @@ function ClassMainView:SetHighlight(ranges, hlGroup)
     -- 先清除旧的高亮
     self:ClearHighlight()
 
+    local line_count = api.nvim_buf_line_count(self._attachBuffer)
+    if line_count == 0 then
+        return self
+    end
+
     -- 为每个范围添加高亮
     for _, range in ipairs(ranges) do
-        for row = range.start.line, range.finish.line do
+        local start_row = math.max(0, range.start.line)
+        local end_row = math.min(line_count - 1, range.finish.line)
+        for row = start_row, end_row do
             local start_col = 0
             local end_col = -1
 
             if row == range.start.line then
-                start_col = range.start.character
+                start_col = math.max(0, range.start.character)
             end
 
             if row == range.finish.line then
-                end_col = range.finish.character
+                end_col = math.max(0, range.finish.character)
             end
 
-            vim.hl.range(
+            pcall(
+                vim.hl.range,
                 self._attachBuffer,
                 self._namespace,
                 hlGroup,
@@ -308,25 +332,6 @@ function ClassMainView:SetHighlight(ranges, hlGroup)
         end
     end
 
-    return self
-end
-
--- 添加到 ClassMainView
---- @return ClassMainView
-function ClassMainView:PinBuffer()
-    if not self:Valid() then
-        return self
-    end
-    api.nvim_set_option_value("winfixbuf", true, { win = self._windowId })
-    return self
-end
-
---- @return ClassMainView
-function ClassMainView:UnPinBuffer()
-    if not self:Valid() then
-        return self
-    end
-    api.nvim_set_option_value("winfixbuf", false, { win = self._windowId })
     return self
 end
 

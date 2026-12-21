@@ -504,4 +504,60 @@ T["GetUriLines"]["handles empty rows array"] = function()
     h.eq(0, result)
 end
 
+T["debounce"]["coalesces rapid calls with latest args and cleanup cancels"] = function()
+    local result = child.lua([[
+        local tools = require("LspUI.layer.tools")
+        local calls = {}
+        local debounced, cleanup = tools.debounce(function(a, b)
+            table.insert(calls, { a = a, b = b })
+        end, 40)
+
+        debounced(1, "first")
+        debounced(2, "second")
+        debounced(3, "third")
+        vim.wait(150, function() return #calls >= 1 end)
+        local after_first = vim.deepcopy(calls)
+
+        debounced(4, "cancelled")
+        cleanup()
+        vim.wait(100, function() return #calls >= 2 end)
+
+        return {
+            after_first = after_first,
+            final_count = #calls,
+        }
+    ]])
+    h.eq({ { a = 3, b = "third" } }, result.after_first)
+    h.eq(1, result.final_count)
+end
+
+T["exec_once"]["does not re-execute even after callback error"] = function()
+    local result = child.lua([[
+        local tools = require("LspUI.layer.tools")
+        local count = 0
+        local fn = tools.exec_once(function()
+            count = count + 1
+            error("boom")
+        end)
+        local ok1 = pcall(fn)
+        local ok2 = pcall(fn)
+        return { count = count, ok1 = ok1, ok2 = ok2 }
+    ]])
+    h.eq(1, result.count)
+    h.eq(false, result.ok1)
+    h.eq(true, result.ok2)
+end
+
+T["detect_filetype"]["handles nil and empty path"] = function()
+    local result = child.lua([[
+        local tools = require("LspUI.layer.tools")
+        return {
+            nil_ft = tools.detect_filetype(nil),
+            empty_ft = tools.detect_filetype(""),
+        }
+    ]])
+    h.eq("", result.nil_ft)
+    h.eq("", result.empty_ft)
+end
+
 return T

@@ -28,9 +28,11 @@ function M.handle(uri, range)
     local result = {}
     for _, callback in pairs(list) do
         if callback then
-            local res = callback(uri, range)
-            for _, val in ipairs(res) do
-                table.insert(result, val)
+            local ok, res = pcall(callback, uri, range)
+            if ok and type(res) == "table" then
+                for _, val in ipairs(res) do
+                    table.insert(result, val)
+                end
             end
         end
     end
