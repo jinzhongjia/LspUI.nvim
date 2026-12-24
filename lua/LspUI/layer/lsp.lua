@@ -660,12 +660,14 @@ function ClassLsp:MakeCodeActionParams(buffer_id, client, is_visual_mode)
             offset_encoding
         )
 
+        -- Fetch once and keep diagnostics whose line span overlaps the
+        -- selection, so multi-line diagnostics are not duplicated.
         diagnostics = {}
-        for lnum = start_row - 1, end_row - 1 do
-            vim.list_extend(
-                diagnostics,
-                vim.diagnostic.get(buffer_id, { lnum = lnum })
-            )
+        for _, d in ipairs(vim.diagnostic.get(buffer_id)) do
+            local d_end = d.end_lnum or d.lnum
+            if d.lnum <= end_row - 1 and d_end >= start_row - 1 then
+                diagnostics[#diagnostics + 1] = d
+            end
         end
     else
         -- 普通模式参数
@@ -998,7 +1000,7 @@ end
 --- @param buffer_id integer
 --- @param result table|boolean
 --- @return string?
-local function extract_rename_placeholder(buffer_id, result)
+local function extract_rename_placeholder(buffer_id, result, offset_encoding)
     if type(result) ~= "table" then
         return nil
     end
@@ -1026,7 +1028,17 @@ local function extract_rename_placeholder(buffer_id, result)
     if not line then
         return nil
     end
-    local text = line:sub(range.start.character + 1, range["end"].character)
+    -- LSP characters are in the client's offset encoding (UTF-16 by default),
+    -- not bytes; convert both ends before slicing.
+    local encoding = offset_encoding or "utf-16"
+    local ok_s, start_byte =
+        pcall(vim.str_byteindex, line, encoding, range.start.character, false)
+    local ok_e, end_byte =
+        pcall(vim.str_byteindex, line, encoding, range["end"].character, false)
+    if not ok_s or not ok_e or not start_byte or not end_byte then
+        return nil
+    end
+    local text = line:sub(start_byte + 1, end_byte)
     return text ~= "" and text or nil
 end
 
@@ -1073,7 +1085,11 @@ function ClassLsp:CheckRenamePosition(buffer_id, params, callback)
                         table.insert(valid_clients, client)
                         if not placeholder then
                             placeholder =
-                                extract_rename_placeholder(buffer_id, result)
+                                extract_rename_placeholder(
+                                    buffer_id,
+                                    result,
+                                    client.offset_encoding
+                                )
                         end
                     end
                     finish_one()

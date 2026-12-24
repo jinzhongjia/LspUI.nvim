@@ -47,7 +47,7 @@ local function request(buffer_id, callback)
     local client = clients[1] -- 只使用第一个支持签名功能的客户端
     local params = lsp.util.make_position_params(0, client.offset_encoding)
 
-    local ok, cancel = client:request(
+    local ok, request_id = client:request(
         signature_feature,
         params,
         function(err, result, _, _)
@@ -62,7 +62,9 @@ local function request(buffer_id, callback)
     )
 
     if ok then
-        pending_cancel = cancel
+        pending_cancel = function()
+            client:cancel_request(request_id)
+        end
     end
 end
 

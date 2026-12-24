@@ -1290,6 +1290,8 @@ function ClassController:Go(method_name, buffer_id, params, origin_win)
 
         -- 绑定键映射
         self:_setupSubViewKeyBindings()
+        -- search state was reset above; refresh the stale winbar status
+        self:_updateSearchStatus()
 
         -- 设置光标位置
         local win = self._subView:GetWinID()

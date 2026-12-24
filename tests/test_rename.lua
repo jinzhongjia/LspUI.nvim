@@ -369,12 +369,39 @@ T["rename util"]["CheckRenamePosition extracts placeholder and handles failed re
             res2 = { can = can, count = #clients, placeholder = placeholder }
         end)
 
+        -- Case 3: multibyte char before the symbol; range is UTF-16 characters
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "local é = foo" })
+        lsp_obj.GetRenameClients = function()
+            return {
+                {
+                    name = "utf16-srv",
+                    offset_encoding = "utf-16",
+                    server_capabilities = { renameProvider = true },
+                    supports_method = function() return true end,
+                    request = function(_, _, _, cb)
+                        cb(nil, {
+                            range = {
+                                start = { line = 0, character = 10 },
+                                ["end"] = { line = 0, character = 13 },
+                            },
+                        })
+                        return true
+                    end,
+                },
+            }
+        end
+        local res3 = {}
+        lsp_obj:CheckRenamePosition(buf, {}, function(can, clients, _, placeholder)
+            res3 = { can = can, count = #clients, placeholder = placeholder }
+        end)
+
         lsp_obj.GetRenameClients = orig_get_clients
-        return { res1 = res1, res2 = res2 }
+        return { res1 = res1, res2 = res2, res3 = res3 }
     ]])
 
     h.eq({ can = true, count = 1, placeholder = "sym" }, result.res1)
     h.eq({ can = true, count = 1, placeholder = "foo" }, result.res2)
+    h.eq({ can = true, count = 1, placeholder = "foo" }, result.res3)
 end
 
 return T
