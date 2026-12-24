@@ -1084,12 +1084,11 @@ function ClassLsp:CheckRenamePosition(buffer_id, params, callback)
                     if not err and result then
                         table.insert(valid_clients, client)
                         if not placeholder then
-                            placeholder =
-                                extract_rename_placeholder(
-                                    buffer_id,
-                                    result,
-                                    client.offset_encoding
-                                )
+                            placeholder = extract_rename_placeholder(
+                                buffer_id,
+                                result,
+                                client.offset_encoding
+                            )
                         end
                     end
                     finish_one()
