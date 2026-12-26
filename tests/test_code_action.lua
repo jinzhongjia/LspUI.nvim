@@ -409,4 +409,32 @@ T["code_action util"]["ClassLsp preserves lsp range, handles empty visual line, 
     h.eq(0, result.cb_count)
 end
 
+T["code_action util"]["diagnostic_vim_to_lsp converts byte columns to the client's offset encoding"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup({ code_action = { gitsigns = false } })
+        local ClassLsp = require("LspUI.layer.lsp")
+        local lsp_obj = ClassLsp:New()
+        local buf = vim.api.nvim_get_current_buf()
+        -- "é" is 2 bytes / 1 UTF-16 unit; "😀" is 4 bytes / 2 UTF-16 units / 1 UTF-32 unit
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "é😀x" })
+        local diag = { {
+            lnum = 0, col = 6, end_lnum = 0, end_col = 7,
+            severity = 1, message = "m",
+        } }
+        local out = {}
+        for _, enc in ipairs({ "utf-8", "utf-16", "utf-32" }) do
+            local r = lsp_obj:diagnostic_vim_to_lsp(diag, enc, buf)[1].range
+            out[enc] = { r.start.character, r["end"].character }
+        end
+        -- no buffer given: raw columns are kept
+        local raw = lsp_obj:diagnostic_vim_to_lsp(diag)[1].range
+        out.raw = { raw.start.character, raw["end"].character }
+        return out
+    ]])
+    h.eq({ 6, 7 }, result["utf-8"])
+    h.eq({ 3, 4 }, result["utf-16"])
+    h.eq({ 2, 3 }, result["utf-32"])
+    h.eq({ 6, 7 }, result.raw)
+end
+
 return T

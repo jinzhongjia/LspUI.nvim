@@ -542,10 +542,32 @@ end
 
 --- 将 Vim 诊断格式转换为 LSP 诊断格式
 --- @param diagnostics vim.Diagnostic[] Vim 格式的诊断数组
+--- @param offset_encoding string? 目标客户端的 offset_encoding（默认 utf-16）
+--- @param buffer_id integer? 诊断所在 buffer，用于把字节列转换成该编码的字符偏移
 --- @return lsp.Diagnostic[] LSP 格式的诊断数组
-function ClassLsp:diagnostic_vim_to_lsp(diagnostics)
+function ClassLsp:diagnostic_vim_to_lsp(diagnostics, offset_encoding, buffer_id)
     if not diagnostics or #diagnostics == 0 then
         return {} -- 添加空检查提高健壮性
+    end
+
+    offset_encoding = offset_encoding or "utf-16"
+
+    -- Vim diagnostics use 0-based byte columns; convert to the client's
+    -- offset encoding. Falls back to the raw column if conversion fails.
+    local function to_character(lnum, col)
+        if
+            not buffer_id
+            or not api.nvim_buf_is_valid(buffer_id)
+            or offset_encoding == "utf-8"
+            or lnum >= api.nvim_buf_line_count(buffer_id)
+        then
+            return col
+        end
+        local line = api.nvim_buf_get_lines(buffer_id, lnum, lnum + 1, false)[1]
+            or ""
+        local ok, idx =
+            pcall(vim.str_utfindex, line, offset_encoding, math.min(col, #line))
+        return ok and idx or col
     end
 
     local result = {}
@@ -563,11 +585,14 @@ function ClassLsp:diagnostic_vim_to_lsp(diagnostics)
             range = {
                 start = {
                     line = diagnostic.lnum,
-                    character = diagnostic.col,
+                    character = to_character(diagnostic.lnum, diagnostic.col),
                 },
                 ["end"] = {
                     line = diagnostic.end_lnum or diagnostic.lnum,
-                    character = diagnostic.end_col or diagnostic.col,
+                    character = to_character(
+                        diagnostic.end_lnum or diagnostic.lnum,
+                        diagnostic.end_col or diagnostic.col
+                    ),
                 },
             },
             severity = severity,
@@ -680,7 +705,11 @@ function ClassLsp:MakeCodeActionParams(buffer_id, client, is_visual_mode)
     -- 添加上下文
     local context = {
         triggerKind = vim.lsp.protocol.CodeActionTriggerKind.Invoked,
-        diagnostics = self:diagnostic_vim_to_lsp(diagnostics),
+        diagnostics = self:diagnostic_vim_to_lsp(
+            diagnostics,
+            offset_encoding,
+            buffer_id
+        ),
     }
     params.context = context
 
