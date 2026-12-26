@@ -201,4 +201,73 @@ T["diagnostic config"]["respects custom border"] = function()
     h.eq("double", result)
 end
 
+T["diagnostic util"] = new_set()
+
+T["diagnostic util"]["render sets buf options and clamps stale out-of-bounds diagnostic"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup()
+        local util = require("LspUI.diagnostic.util")
+        local ns = vim.api.nvim_create_namespace("test_diag")
+        local buf = vim.api.nvim_get_current_buf()
+
+        -- Normal diagnostic render checks buffer options applied before Render()
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "a", "b", "c", "d", "e" })
+        vim.diagnostic.set(ns, buf, {
+            {
+                lnum = 1,
+                col = 0,
+                severity = vim.diagnostic.severity.ERROR,
+                message = "err1",
+            },
+        })
+        util.render("next")
+        local float_buf = nil
+        for _, w in ipairs(vim.api.nvim_list_wins()) do
+            if vim.api.nvim_win_get_config(w).relative ~= "" then
+                float_buf = vim.api.nvim_win_get_buf(w)
+                break
+            end
+        end
+        local opts = float_buf and {
+            filetype = vim.bo[float_buf].filetype,
+            modifiable = vim.bo[float_buf].modifiable,
+            bufhidden = vim.bo[float_buf].bufhidden,
+        } or {}
+
+        -- Stale diagnostic beyond shrunk buffer line count must not error
+        vim.diagnostic.set(ns, buf, {
+            {
+                lnum = 4,
+                col = 10,
+                severity = vim.diagnostic.severity.ERROR,
+                message = "stale",
+            },
+        })
+        vim.api.nvim_buf_set_lines(buf, 1, -1, false, {})
+        local ok, err = pcall(util.render, "next")
+        local cursor = vim.api.nvim_win_get_cursor(0)
+
+        return {
+            opts = opts,
+            ok = ok,
+            err = err,
+            cursor = cursor,
+        }
+    ]])
+    h.eq("LspUI-diagnostic", result.opts.filetype)
+    h.eq(false, result.opts.modifiable)
+    h.eq("wipe", result.opts.bufhidden)
+    h.eq(true, result.ok)
+    h.eq(1, result.cursor[1])
+end
+
+T["diagnostic util"]["autocmd handles invalid buffer id without error"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup()
+        local util = require("LspUI.diagnostic.util")
+        return pcall(util.autocmd, 999999)
+    ]])
+    h.eq(true, result)
+end
+
 return T

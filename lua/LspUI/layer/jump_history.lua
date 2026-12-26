@@ -88,6 +88,19 @@ local function count_leading_spaces(str)
     return spaces or 0
 end
 
+--- 按 UTF-8 字符安全截断字符串，避免从多字节字符中间切开
+--- @param str string
+--- @param max_chars integer
+--- @return string truncated 截断后的字符串（含 "..."）
+--- @return integer code_byte_len 实际代码部分的字节长度（不含 "..."）
+local function truncate_utf8(str, max_chars)
+    if vim.fn.strchars(str) <= max_chars then
+        return str, #str
+    end
+    local prefix = vim.fn.strcharpart(str, 0, max_chars - 3)
+    return prefix .. "...", #prefix
+end
+
 --- 获取指定行的代码上下文
 --- @param uri string
 --- @param line integer 行号（1-based）
@@ -96,22 +109,24 @@ end
 function M.get_line_context(uri, line)
     local bufnr = vim.uri_to_bufnr(uri)
     local raw_line = ""
+    local found = false
 
     -- 如果 buffer 已加载
     if api.nvim_buf_is_loaded(bufnr) then
         local ok, lines =
             pcall(api.nvim_buf_get_lines, bufnr, line - 1, line, false)
-        if ok and lines and lines[1] then
+        if ok and lines and lines[1] ~= nil then
             raw_line = lines[1]
+            found = true
         end
     end
 
     -- 如果 buffer 未加载或获取失败，尝试读取文件
-    if raw_line == "" then
+    if not found then
         local file_path = vim.uri_to_fname(uri)
         local ok, lines = pcall(vim.fn.readfile, file_path, "", line)
-        if ok and lines and #lines > 0 then
-            raw_line = lines[#lines]
+        if ok and lines and #lines >= line then
+            raw_line = lines[line]
         end
     end
 
@@ -120,7 +135,7 @@ function M.get_line_context(uri, line)
     end
 
     local leading_spaces = count_leading_spaces(raw_line)
-    local trimmed = vim.fn.trim(raw_line)
+    local trimmed = vim.trim(raw_line)
     return trimmed, leading_spaces
 end
 
@@ -148,10 +163,8 @@ function M.create_item(opts)
     -- 如果调用者显式提供了 context，则使用它；否则保持为 nil
     local context = opts.context
     if context and context ~= "" then
-        -- 截断过长的上下文
-        if #context > DEFAULT_CONTEXT_MAX_LEN then
-            context = context:sub(1, DEFAULT_CONTEXT_MAX_LEN - 3) .. "..."
-        end
+        -- 按 UTF-8 字符安全截断过长的上下文
+        context = truncate_utf8(context, DEFAULT_CONTEXT_MAX_LEN)
     else
         context = nil
     end
@@ -206,12 +219,9 @@ function M.format_item(item, index)
         item.context_indent = context_indent
     end
 
-    -- 确保上下文不超过限制，记录实际代码长度（不包括省略号）
-    local actual_code_len = #context
-    if #context > DEFAULT_CONTEXT_MAX_LEN then
-        actual_code_len = DEFAULT_CONTEXT_MAX_LEN - 3 -- 不包括 "..."
-        context = context:sub(1, actual_code_len) .. "..."
-    end
+    -- 按 UTF-8 字符安全截断，记录实际代码字节长度（不包括省略号）
+    local actual_code_len
+    context, actual_code_len = truncate_utf8(context, DEFAULT_CONTEXT_MAX_LEN)
 
     -- 构建前缀部分（用于计算代码上下文的起始位置）
     -- 格式: "[HH:MM:SS] TYPE       │ file:line                 │ "

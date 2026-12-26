@@ -153,4 +153,139 @@ T["jump_history config"]["default values are correct"] = function()
     h.eq(false, result.cross_file_only)
 end
 
+T["jump_history layer"] = new_set()
+
+T["jump_history layer"]["get_line_context handles loaded empty line and out-of-range disk line"] = function()
+    local result = child.lua([[
+        local jh = require("LspUI.layer.jump_history")
+
+        -- Loaded buffer with an empty line 2
+        local path_loaded = vim.fn.tempname() .. ".lua"
+        local f1 = io.open(path_loaded, "w")
+        f1:write("disk_line_1\ndisk_line_2\ndisk_line_3\n")
+        f1:close()
+        local buf = vim.fn.bufadd(path_loaded)
+        vim.fn.bufload(buf)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "first", "", "third" })
+        local empty_ctx, empty_indent = jh.get_line_context(vim.uri_from_fname(path_loaded), 2)
+
+        -- Unloaded 2-line file queried at line 50
+        local path_short = vim.fn.tempname() .. ".lua"
+        local f2 = io.open(path_short, "w")
+        f2:write("only_one\nonly_two\n")
+        f2:close()
+        local oob_ctx, oob_indent = jh.get_line_context(vim.uri_from_fname(path_short), 50)
+
+        vim.fn.delete(path_loaded)
+        vim.fn.delete(path_short)
+        return {
+            empty_ctx = empty_ctx,
+            empty_indent = empty_indent,
+            oob_ctx = oob_ctx,
+            oob_indent = oob_indent,
+        }
+    ]])
+    h.eq("", result.empty_ctx)
+    h.eq(0, result.empty_indent)
+    h.eq("", result.oob_ctx)
+    h.eq(0, result.oob_indent)
+end
+
+T["jump_history layer"]["truncates long UTF-8 context safely"] = function()
+    local result = child.lua([[
+        local jh = require("LspUI.layer.jump_history")
+        local long_text = string.rep("中文代码", 30)
+        local item = jh.create_item({
+            uri = "file:///tmp/utf8.lua",
+            line = 1,
+            col = 0,
+            lsp_type = "definition",
+            context = long_text,
+        })
+        -- Test format_item truncation on an untruncated context directly
+        local raw_item = vim.deepcopy(item)
+        raw_item.context = long_text
+        local formatted, _, _, actual_code_len = jh.format_item(raw_item, 1)
+        local prefix = item.context:sub(1, actual_code_len)
+        return {
+            ends_ellipsis = item.context:sub(-3) == "...",
+            char_len = vim.fn.strchars(item.context),
+            valid_prefix = prefix .. "..." == item.context,
+            formatted_has_ellipsis = formatted:sub(-3) == "...",
+        }
+    ]])
+    h.eq(true, result.ends_ellipsis)
+    h.eq(true, result.char_len <= 60)
+    h.eq(true, result.valid_prefix)
+    h.eq(true, result.formatted_has_ellipsis)
+end
+
+T["jump_history layer"]["ActionShowHistory highlights past separator and refreshes on delete"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup()
+        local jh = require("LspUI.layer.jump_history")
+        local ctl = require("LspUI.layer.controller"):New()
+
+        local function get_keymap_cb(buf, mode, lhs)
+            for _, map in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
+                if map.lhs == lhs then
+                    return map.callback
+                end
+            end
+            return nil
+        end
+
+        jh.add_item(ctl._jump_history_state, jh.create_item({
+            uri = "file:///tmp/one.lua",
+            line = 1,
+            col = 0,
+            lsp_type = "definition",
+            context = "local a = 1",
+        }))
+        jh.add_item(ctl._jump_history_state, jh.create_item({
+            uri = "file:///tmp/two.lua",
+            line = 2,
+            col = 0,
+            lsp_type = "reference",
+            context = "local b = 2",
+        }))
+
+        ctl:ActionShowHistory()
+        local win = vim.api.nvim_get_current_win()
+        local buf = vim.api.nvim_win_get_buf(win)
+        local ns = vim.api.nvim_create_namespace("LspUIJumpHistory")
+
+        local line3 = vim.api.nvim_buf_get_lines(buf, 2, 3, false)[1]
+        local sep = "│"
+        local first_sep = line3:find(sep, 1, true)
+        local marks_before = vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })
+        local dir_col_ok = false
+        for _, m in ipairs(marks_before) do
+            if m[2] == 2 and m[4].hl_group == "Directory" then
+                dir_col_ok = m[3] == (first_sep + #sep - 1)
+            end
+        end
+
+        -- Delete item at line 3 (newest item)
+        get_keymap_cb(buf, "n", "d")()
+        local remaining = #ctl._jump_history_state.items
+        local marks_after = vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })
+
+        -- Close with q
+        get_keymap_cb(buf, "n", "q")()
+        local closed = not vim.api.nvim_win_is_valid(win)
+
+        return {
+            dir_col_ok = dir_col_ok,
+            remaining = remaining,
+            marks_after_count = #marks_after,
+            closed = closed,
+        }
+    ]])
+    h.eq(true, result.dir_col_ok)
+    h.eq(1, result.remaining)
+    h.eq(true, result.marks_after_count > 0)
+    h.eq(true, result.closed)
+end
+
 return T

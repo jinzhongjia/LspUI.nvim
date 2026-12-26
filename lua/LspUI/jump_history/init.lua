@@ -24,8 +24,16 @@ end
 
 -- 运行函数 - 显示跳转历史
 function M.run()
+    if
+        not config.options.jump_history
+        or not config.options.jump_history.enable
+    then
+        notify.Info("Jump history is not enabled")
+        return
+    end
+
     -- 获取全局控制器实例
-    local controller = controller_module:GetInstance()
+    local controller = controller_module.GetInstance()
 
     if not controller then
         notify.Warn("LspUI controller is not initialized")

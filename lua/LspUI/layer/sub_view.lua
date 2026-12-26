@@ -49,27 +49,8 @@ function ClassSubView:New(createBuf)
     local obj = setmetatable(view, self)
     obj._config = {}
     obj._config.style = "minimal"
+    obj._syntax_gen = 0
     return obj
-end
-
--- pin the buffer
---- @return ClassSubView
-function ClassSubView:PinBuffer()
-    if not self:Valid() then
-        return self
-    end
-    api.nvim_set_option_value("winfixbuf", true, { win = self._windowId })
-    return self
-end
-
--- unpin the buffer
---- @return ClassSubView
-function ClassSubView:UnPinBuffer()
-    if not self:Valid() then
-        return self
-    end
-    api.nvim_set_option_value("winfixbuf", false, { win = self._windowId })
-    return self
 end
 
 --- @param nameSpace integer
@@ -113,6 +94,8 @@ function ClassSubView:ApplySyntaxHighlight(code_regions)
 
     self._active_syntax_languages = self._active_syntax_languages or {}
     self._active_keyword_lines = self._active_keyword_lines or {}
+    self._syntax_gen = (self._syntax_gen or 0) + 1
+    local gen = self._syntax_gen
     local bufid = self:GetBufID()
 
     -- 检查是否有数据
@@ -211,27 +194,34 @@ function ClassSubView:ApplySyntaxHighlight(code_regions)
     -- 用字符串 parser 解析子视图里已经显示的行文本，全程不加载源 buffer
     if #pending_text > 0 then
         vim.schedule(function()
-            if not api.nvim_buf_is_valid(bufid) then
+            if gen ~= self._syntax_gen or not api.nvim_buf_is_valid(bufid) then
                 return
             end
 
+            local line_count = api.nvim_buf_line_count(bufid)
             for _, item in ipairs(pending_text) do
                 local entry = item.entry
                 local lang = item.lang
-                local applied = source_highlight.apply_text_highlights(
-                    bufid,
-                    entry.line,
-                    entry.col_start,
-                    entry.col_end,
-                    lang
-                )
-                if applied then
-                    local line_map = self._active_keyword_lines[lang]
-                    if line_map and line_map[entry.line] then
-                        keyword_highlight.clear_line(bufid, lang, entry.line)
-                        line_map[entry.line] = nil
-                        if vim.tbl_isempty(line_map) then
-                            self._active_keyword_lines[lang] = nil
+                if entry.line < line_count then
+                    local applied = source_highlight.apply_text_highlights(
+                        bufid,
+                        entry.line,
+                        entry.col_start,
+                        entry.col_end,
+                        lang
+                    )
+                    if applied then
+                        local line_map = self._active_keyword_lines[lang]
+                        if line_map and line_map[entry.line] then
+                            keyword_highlight.clear_line(
+                                bufid,
+                                lang,
+                                entry.line
+                            )
+                            line_map[entry.line] = nil
+                            if vim.tbl_isempty(line_map) then
+                                self._active_keyword_lines[lang] = nil
+                            end
                         end
                     end
                 end
@@ -280,6 +270,7 @@ function ClassSubView:ClearSyntaxRange(source_ns, start_row, end_row)
     if not self:BufValid() or start_row >= end_row then
         return self
     end
+    self._syntax_gen = (self._syntax_gen or 0) + 1
     local bufid = self:GetBufID()
     api.nvim_buf_clear_namespace(bufid, source_ns, start_row, end_row)
     if self._active_syntax_languages then
@@ -314,6 +305,7 @@ function ClassSubView:ClearSyntaxHighlight(languages)
         return self
     end
 
+    self._syntax_gen = (self._syntax_gen or 0) + 1
     self._active_syntax_languages = self._active_syntax_languages or {}
     local bufid = self:GetBufID()
 

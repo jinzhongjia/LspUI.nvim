@@ -3,6 +3,7 @@ local ClassLsp = require("LspUI.layer.lsp")
 local ClassView = require("LspUI.layer.view")
 local config = require("LspUI.config")
 local notify = require("LspUI.layer.notify")
+local tools = require("LspUI.layer.tools")
 
 --- @alias action_tuple LspUIActionTuple 兼容旧名（统一定义在 LspUI.layer.lsp）
 
@@ -64,29 +65,31 @@ end
 local function keybinding_autocmd(view, action_tuples)
     -- keybind
     view:KeyMap("n", config.options.code_action.key_binding.next, function()
-        -- get current line number
-        local _, lnum, _, _ = unpack(vim.fn.getpos("."))
+        local win_id = view:GetWinID()
+        if not win_id or not api.nvim_win_is_valid(win_id) then
+            return
+        end
+        local lnum = api.nvim_win_get_cursor(win_id)[1]
         if lnum == #action_tuples then
-            ---@diagnostic disable-next-line: param-type-mismatch
-            api.nvim_win_set_cursor(view:GetWinID(), { 1, 1 })
+            api.nvim_win_set_cursor(win_id, { 1, 1 })
             return
         end
 
-        ---@diagnostic disable-next-line: param-type-mismatch
-        api.nvim_win_set_cursor(view:GetWinID(), { lnum + 1, 1 })
+        api.nvim_win_set_cursor(win_id, { lnum + 1, 1 })
     end, "go to next action")
 
     view:KeyMap("n", config.options.code_action.key_binding.prev, function()
-        -- get current line number
-        local _, lnum, _, _ = unpack(vim.fn.getpos("."))
+        local win_id = view:GetWinID()
+        if not win_id or not api.nvim_win_is_valid(win_id) then
+            return
+        end
+        local lnum = api.nvim_win_get_cursor(win_id)[1]
         if lnum == 1 then
-            ---@diagnostic disable-next-line: param-type-mismatch
-            api.nvim_win_set_cursor(view:GetWinID(), { #action_tuples, 1 })
+            api.nvim_win_set_cursor(win_id, { #action_tuples, 1 })
             return
         end
 
-        ---@diagnostic disable-next-line: param-type-mismatch
-        api.nvim_win_set_cursor(view:GetWinID(), { lnum - 1, 1 })
+        api.nvim_win_set_cursor(win_id, { lnum - 1, 1 })
     end, "go to prev action")
 
     view:KeyMap("n", config.options.code_action.key_binding.quit, function()
@@ -94,19 +97,18 @@ local function keybinding_autocmd(view, action_tuples)
     end, "quit code_action")
 
     view:KeyMap("n", config.options.code_action.key_binding.exec, function()
-        local action_tuple_index = tonumber(fn.expand("<cword>"))
-        if action_tuple_index == nil then
-            notify.Error(
-                string.format(
-                    "this plugin occurs an error: %s",
-                    "try to convert a non-number to number"
-                )
-            )
+        local win_id = view:GetWinID()
+        if not win_id or not api.nvim_win_is_valid(win_id) then
             return
         end
+        local action_tuple_index = api.nvim_win_get_cursor(win_id)[1]
         local action_tuple = action_tuples[action_tuple_index]
-        choice_action_tuple(action_tuple)
+        if not action_tuple then
+            notify.Warn("invalid code action selection")
+            return
+        end
         view:Destroy()
+        choice_action_tuple(action_tuple)
     end, "execute a code action")
 
     -- number keys exec action
@@ -114,16 +116,19 @@ local function keybinding_autocmd(view, action_tuples)
         -- stylua: ignore
         local desc = string.format("exec action with number key [%d]", action_tuple_index)
         view:KeyMap("n", tostring(action_tuple_index), function()
-            choice_action_tuple(action_tuple)
             view:Destroy()
+            choice_action_tuple(action_tuple)
         end, desc)
     end
 
     view:BufAutoCmd("CursorMoved", nil, function()
-        local _, lnum, col, _ = unpack(vim.fn.getpos("."))
-        if col ~= 2 then
-            ---@diagnostic disable-next-line: param-type-mismatch
-            api.nvim_win_set_cursor(view:GetWinID(), { lnum, 1 })
+        local win_id = view:GetWinID()
+        if not win_id or not api.nvim_win_is_valid(win_id) then
+            return
+        end
+        local cursor = api.nvim_win_get_cursor(win_id)
+        if cursor[2] ~= 1 then
+            api.nvim_win_set_cursor(win_id, { cursor[1], 1 })
         end
     end, "lock the cursor")
 
@@ -142,21 +147,22 @@ function M.render(action_tuples)
 
     local contents = {}
     local title = "code_action"
-    local max_width = 0
+    local max_width = fn.strdisplaywidth(title) + 2
 
     for index, action_tuple in ipairs(action_tuples) do
         local action_title = ""
         if action_tuple.action.title then
-            action_title =
-                string.format("[%d] %s", index, action_tuple.action.title)
+            local clean_title = action_tuple.action.title:gsub("[\r\n]+", " ")
+            action_title = string.format("[%d] %s", index, clean_title)
             --- @type integer
             local action_title_len = fn.strdisplaywidth(action_title)
-            max_width = max_width < action_title_len and action_title_len
-                or max_width
+            max_width = math.max(max_width, action_title_len)
         end
         table.insert(contents, action_title)
     end
 
+    local width =
+        math.min(max_width + 1, math.max(10, tools.get_max_width() - 4))
     -- max height should be 10, TODO: maybe this number should be set by user
     local height = #contents > 10 and 10 or #contents
 
@@ -166,7 +172,7 @@ function M.render(action_tuples)
         :BufOption("filetype", "LspUI-code_action")
         :BufOption("modifiable", false)
         :BufOption("bufhidden", "wipe")
-        :Size(max_width + 1, height)
+        :Size(width, height)
         :Enter(true)
         :Anchor("NW")
         :Border(config.options.code_action.border)

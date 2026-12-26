@@ -246,4 +246,24 @@ T["sub_view pending highlight"]["loaded source still uses buffer path"] = functi
     h.expect_truthy(result.marks > 0)
 end
 
+T["extract_text_highlights"]["resolves filetype via treesitter get_lang"] = function()
+    local result = child.lua([[
+        local sh = require("LspUI.layer.source_highlight")
+        local orig_get_lang = vim.treesitter.language.get_lang
+        local seen = nil
+        vim.treesitter.language.get_lang = function(ft)
+            seen = ft
+            if ft == "customlua" then
+                return "lua"
+            end
+            return orig_get_lang(ft)
+        end
+        local hls = sh.extract_text_highlights("customlua", "local x = 1")
+        vim.treesitter.language.get_lang = orig_get_lang
+        return { seen = seen, count = #hls }
+    ]])
+    h.eq("customlua", result.seen)
+    h.expect_truthy(result.count > 0)
+end
+
 return T

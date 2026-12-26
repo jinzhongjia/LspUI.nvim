@@ -127,7 +127,7 @@ function M.deinit()
 
     -- 确保关闭所有内联提示
     apply_to_all_buffers()
-    api.nvim_del_augroup_by_name(autocmd_group)
+    pcall(api.nvim_del_augroup_by_name, autocmd_group)
     command.unregister_command(command_key)
 end
 

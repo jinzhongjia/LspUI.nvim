@@ -65,7 +65,10 @@ ClassLsp.methods = {
 
 ---@return ClassLsp
 function ClassLsp:New()
-    local obj = {}
+    local obj = {
+        _datas = {},
+        _current_request_id = 0,
+    }
     setmetatable(obj, self)
     return obj
 end
@@ -78,8 +81,8 @@ function ClassLsp:CheckClientsReady(clients)
         return false, "No LSP client available"
     end
 
-    -- 处理单个客户端的情况
-    local client_list = type(clients) == "table" and clients or { clients }
+    -- 处理单个客户端的情况（单个 client 也是 table，需用 islist 区分）
+    local client_list = vim.islist(clients) and clients or { clients }
 
     -- 检查是否有任何客户端
     if #client_list == 0 then
@@ -335,6 +338,8 @@ function ClassLsp:_processCallHierarchyResult(results, data, is_incoming)
                 local new_range = {
                     start = range.start,
                     finish = range["end"],
+                    selection_start = range.start,
+                    selection_finish = range["end"],
                 }
 
                 -- 检查是否已存在相同的范围
@@ -359,9 +364,12 @@ function ClassLsp:_processCallHierarchyResult(results, data, is_incoming)
         else
             -- 对于出站调用或没有 fromRanges 的入站调用，使用项目的选择范围或范围
             local range = item.selectionRange or item.range
+            local selection_range = item.selectionRange or range
             local new_range = {
                 start = range.start,
                 finish = range["end"],
+                selection_start = selection_range.start,
+                selection_finish = selection_range["end"],
             }
 
             -- 检查是否已存在相同的范围
@@ -407,6 +415,9 @@ function ClassLsp:_processLspResult(result, data)
     local handle_result = function(lspRes)
         local uri = lspRes.uri or lspRes.targetUri
         local range = lspRes.range or lspRes.targetRange
+        if not uri or not range then
+            return
+        end
         local selection_range = lspRes.targetSelectionRange
             or lspRes.selectionRange
         local uri_buffer = vim.uri_to_bufnr(uri)
@@ -446,8 +457,8 @@ function ClassLsp:_processLspResult(result, data)
         end
     end
 
-    -- 处理单个结果或多个结果
-    if result.uri then
+    -- 处理单个结果（Location 或 LocationLink）或多个结果
+    if result.uri or result.targetUri then
         handle_result(result)
     elseif tools.islist(result) then
         for _, response in ipairs(result) do
@@ -479,45 +490,15 @@ function ClassLsp:_rangesEqual(range1, range2)
     return main_equal and selection_equal
 end
 
---- 对 LSP 结果进行排序
+--- 对每个文件内的 LSP 结果范围进行原地排序
 ---@private
 ---@param data LspUIPositionWrap 要排序的数据
 ---@return LspUIPositionWrap 排序后的数据
 function ClassLsp:_sortLspResults(data)
-    -- 创建一个包含 URI 和数据的数组用于排序
-    local sorted_entries = {}
-
-    for uri, item in pairs(data) do
-        table.insert(sorted_entries, {
-            uri = uri,
-            data = item,
-            filename = vim.fn.fnamemodify(vim.uri_to_fname(uri), ":t"), -- 提取文件名用于排序
-            filepath = vim.uri_to_fname(uri), -- 完整路径作为备用排序键
-        })
+    for _, item in pairs(data) do
+        self:_sortRangesInFile(item.range)
     end
-
-    -- 按文件名排序
-    table.sort(sorted_entries, function(a, b)
-        -- 首先按文件名排序
-        if a.filename ~= b.filename then
-            return a.filename < b.filename
-        end
-        -- 如果文件名相同，按完整路径排序
-        return a.filepath < b.filepath
-    end)
-
-    -- 对每个文件内的范围进行排序
-    for _, entry in ipairs(sorted_entries) do
-        self:_sortRangesInFile(entry.data.range)
-    end
-
-    -- 重新构建有序的数据结构
-    local sorted_data = {}
-    for _, entry in ipairs(sorted_entries) do
-        sorted_data[entry.uri] = entry.data
-    end
-
-    return sorted_data
+    return data
 end
 
 --- 对单个文件内的范围进行排序
@@ -561,10 +542,32 @@ end
 
 --- 将 Vim 诊断格式转换为 LSP 诊断格式
 --- @param diagnostics vim.Diagnostic[] Vim 格式的诊断数组
+--- @param offset_encoding string? 目标客户端的 offset_encoding（默认 utf-16）
+--- @param buffer_id integer? 诊断所在 buffer，用于把字节列转换成该编码的字符偏移
 --- @return lsp.Diagnostic[] LSP 格式的诊断数组
-function ClassLsp:diagnostic_vim_to_lsp(diagnostics)
+function ClassLsp:diagnostic_vim_to_lsp(diagnostics, offset_encoding, buffer_id)
     if not diagnostics or #diagnostics == 0 then
         return {} -- 添加空检查提高健壮性
+    end
+
+    offset_encoding = offset_encoding or "utf-16"
+
+    -- Vim diagnostics use 0-based byte columns; convert to the client's
+    -- offset encoding. Falls back to the raw column if conversion fails.
+    local function to_character(lnum, col)
+        if
+            not buffer_id
+            or not api.nvim_buf_is_valid(buffer_id)
+            or offset_encoding == "utf-8"
+            or lnum >= api.nvim_buf_line_count(buffer_id)
+        then
+            return col
+        end
+        local line = api.nvim_buf_get_lines(buffer_id, lnum, lnum + 1, false)[1]
+            or ""
+        local ok, idx =
+            pcall(vim.str_utfindex, line, offset_encoding, math.min(col, #line))
+        return ok and idx or col
     end
 
     local result = {}
@@ -578,15 +581,18 @@ function ClassLsp:diagnostic_vim_to_lsp(diagnostics)
             diagnostic.user_data and diagnostic.user_data.lsp
         ) or {}
 
-        result[i] = vim.tbl_extend("keep", {
+        result[i] = vim.tbl_extend("force", {
             range = {
                 start = {
                     line = diagnostic.lnum,
-                    character = diagnostic.col,
+                    character = to_character(diagnostic.lnum, diagnostic.col),
                 },
                 ["end"] = {
-                    line = diagnostic.end_lnum,
-                    character = diagnostic.end_col,
+                    line = diagnostic.end_lnum or diagnostic.lnum,
+                    character = to_character(
+                        diagnostic.end_lnum or diagnostic.lnum,
+                        diagnostic.end_col or diagnostic.col
+                    ),
                 },
             },
             severity = severity,
@@ -642,8 +648,10 @@ end
 function ClassLsp:MakeCodeActionParams(buffer_id, client, is_visual_mode)
     local mode = api.nvim_get_mode().mode
     local params
-    local is_visual = is_visual_mode or (mode == "v" or mode == "V")
+    local is_visual = is_visual_mode
+        or (mode == "v" or mode == "V" or mode == "\22")
     local offset_encoding = client and client.offset_encoding or "utf-16"
+    local diagnostics
 
     if is_visual then
         -- 视觉模式参数逻辑
@@ -666,7 +674,8 @@ function ClassLsp:MakeCodeActionParams(buffer_id, client, is_visual_mode)
             start_col = 1
             local lines =
                 api.nvim_buf_get_lines(buffer_id, end_row - 1, end_row, true)
-            end_col = #lines[1]
+            local end_line = lines[1] or ""
+            end_col = math.max(1, #end_line)
         end
 
         params = lsp.util.make_given_range_params(
@@ -675,18 +684,31 @@ function ClassLsp:MakeCodeActionParams(buffer_id, client, is_visual_mode)
             buffer_id,
             offset_encoding
         )
+
+        -- Fetch once and keep diagnostics whose line span overlaps the
+        -- selection, so multi-line diagnostics are not duplicated.
+        diagnostics = {}
+        for _, d in ipairs(vim.diagnostic.get(buffer_id)) do
+            local d_end = d.end_lnum or d.lnum
+            if d.lnum <= end_row - 1 and d_end >= start_row - 1 then
+                diagnostics[#diagnostics + 1] = d
+            end
+        end
     else
         -- 普通模式参数
         params = lsp.util.make_range_params(0, offset_encoding)
+        diagnostics = vim.diagnostic.get(buffer_id, {
+            lnum = vim.fn.line(".") - 1,
+        })
     end
 
     -- 添加上下文
     local context = {
         triggerKind = vim.lsp.protocol.CodeActionTriggerKind.Invoked,
         diagnostics = self:diagnostic_vim_to_lsp(
-            vim.diagnostic.get(buffer_id, {
-                lnum = vim.fn.line(".") - 1,
-            })
+            diagnostics,
+            offset_encoding,
+            buffer_id
         ),
     }
     params.context = context
@@ -729,13 +751,15 @@ function ClassLsp:GetGitsignsActions(
         local func = gitsigns_action
         if is_visual then
             func = function()
-                gitsigns_action({ range.start.line, range["end"].line })
+                gitsigns_action({ range.start.line + 1, range["end"].line + 1 })
             end
         end
 
         local do_func = function()
             local bufnr = vim.uri_to_bufnr(uri)
-            api.nvim_buf_call(bufnr, func)
+            if api.nvim_buf_is_valid(bufnr) then
+                api.nvim_buf_call(bufnr, func)
+            end
         end
 
         table.insert(action_tuples, {
@@ -800,18 +824,30 @@ function ClassLsp:RequestCodeActions(buffer_id, params, callback, options)
     end
 
     -- 如果只需要注册的操作和git操作，可以直接返回
-    if options.skip_lsp and #action_tuples > 0 then
+    if options.skip_lsp then
         if callback then
             callback(action_tuples)
         end
         return true
     end
 
+    local primary_encoding = clients[1].offset_encoding
+
     -- 请求LSP服务器的代码操作
     for _, client in ipairs(clients) do
-        client:request(
+        local client_params = params
+        if
+            client.offset_encoding ~= primary_encoding
+            and api.nvim_buf_is_valid(buffer_id)
+            and api.nvim_get_current_buf() == buffer_id
+        then
+            client_params =
+                self:MakeCodeActionParams(buffer_id, client, is_visual)
+        end
+
+        local ok = client:request(
             self.code_action_feature,
-            params,
+            client_params,
             function(err, result, _, _)
                 if err then
                     require("LspUI.layer.notify").Warn(
@@ -837,6 +873,12 @@ function ClassLsp:RequestCodeActions(buffer_id, params, callback, options)
             end,
             buffer_id
         )
+        if not ok then
+            pending_requests = pending_requests - 1
+            if pending_requests == 0 and callback then
+                callback(action_tuples)
+            end
+        end
     end
 
     return true
@@ -881,10 +923,13 @@ function ClassLsp:ExecCodeAction(action_tuple)
                     )
                     return
                 end
-                -- resolve 异步返回期间 buffer 可能已被 wipe
+                -- resolve 异步返回期间 buffer 可能已被 wipe，或服务器返回空结果
                 if
-                    action_tuple.buffer_id
-                    and not api.nvim_buf_is_valid(action_tuple.buffer_id)
+                    not resolved_action
+                    or (
+                        action_tuple.buffer_id
+                        and not api.nvim_buf_is_valid(action_tuple.buffer_id)
+                    )
                 then
                     return
                 end
@@ -931,7 +976,8 @@ end
 --- @param handler? fun(err, result, ctx, config) request 阶段使用的 handler
 function ClassLsp:ExecCommand(client, command, buffer_id, handler)
     local cmdname = command.command
-    local func = client.commands[cmdname] or lsp.commands[cmdname]
+    local func = (client.commands and client.commands[cmdname])
+        or lsp.commands[cmdname]
 
     if func then
         func(command, { bufnr = buffer_id, client_id = client.id })
@@ -939,7 +985,8 @@ function ClassLsp:ExecCommand(client, command, buffer_id, handler)
     end
 
     -- 检查服务器是否支持该命令
-    local command_provider = client.server_capabilities.executeCommandProvider
+    local command_provider = client.server_capabilities
+        and client.server_capabilities.executeCommandProvider
     local commands = type(command_provider) == "table"
             and command_provider.commands
         or {}
@@ -978,10 +1025,56 @@ function ClassLsp:GetRenameClients(buffer_id)
     return clients
 end
 
+--- 从 prepareRename 结果中提取默认占位名称
+--- @param buffer_id integer
+--- @param result table|boolean
+--- @return string?
+local function extract_rename_placeholder(buffer_id, result, offset_encoding)
+    if type(result) ~= "table" then
+        return nil
+    end
+    if type(result.placeholder) == "string" and result.placeholder ~= "" then
+        return result.placeholder
+    end
+    local range = result.range or (result.start and result)
+    if not range or not range.start or not range["end"] then
+        return nil
+    end
+    if
+        range.start.line ~= range["end"].line
+        or not api.nvim_buf_is_valid(buffer_id)
+    then
+        return nil
+    end
+    local ok, lines = pcall(
+        api.nvim_buf_get_lines,
+        buffer_id,
+        range.start.line,
+        range.start.line + 1,
+        false
+    )
+    local line = ok and lines and lines[1]
+    if not line then
+        return nil
+    end
+    -- LSP characters are in the client's offset encoding (UTF-16 by default),
+    -- not bytes; convert both ends before slicing.
+    local encoding = offset_encoding or "utf-16"
+    local ok_s, start_byte =
+        pcall(vim.str_byteindex, line, encoding, range.start.character, false)
+    local ok_e, end_byte =
+        pcall(vim.str_byteindex, line, encoding, range["end"].character, false)
+    if not ok_s or not ok_e or not start_byte or not end_byte then
+        return nil
+    end
+    local text = line:sub(start_byte + 1, end_byte)
+    return text ~= "" and text or nil
+end
+
 --- 检查位置是否可以重命名
 --- @param buffer_id integer
 --- @param params lsp.TextDocumentPositionParams
---- @param callback fun(can_rename: boolean, valid_clients: vim.lsp.Client[]?, error_msg: string?)
+--- @param callback fun(can_rename: boolean, valid_clients: vim.lsp.Client[]?, error_msg: string?, placeholder: string?)
 function ClassLsp:CheckRenamePosition(buffer_id, params, callback)
     local clients = self:GetRenameClients(buffer_id)
     if not clients then
@@ -998,41 +1091,46 @@ function ClassLsp:CheckRenamePosition(buffer_id, params, callback)
 
     local valid_clients = {}
     local remaining = #clients
+    local placeholder = nil
+
+    local function finish_one()
+        remaining = remaining - 1
+        if remaining == 0 then
+            if #valid_clients > 0 then
+                callback(true, valid_clients, nil, placeholder)
+            else
+                callback(false, nil, "This position cannot be renamed")
+            end
+        end
+    end
 
     for _, client in ipairs(clients) do
         if client:supports_method(self.prepare_rename_feature) then
-            client:request(
+            local ok = client:request(
                 self.prepare_rename_feature,
                 params,
                 function(err, result, _, _)
-                    remaining = remaining - 1
-
                     if not err and result then
                         table.insert(valid_clients, client)
-                    end
-
-                    if remaining == 0 then
-                        if #valid_clients > 0 then
-                            callback(true, valid_clients)
-                        else
-                            callback(
-                                false,
-                                nil,
-                                "This position cannot be renamed"
+                        if not placeholder then
+                            placeholder = extract_rename_placeholder(
+                                buffer_id,
+                                result,
+                                client.offset_encoding
                             )
                         end
                     end
+                    finish_one()
                 end,
                 buffer_id
             )
+            if not ok then
+                finish_one()
+            end
         else
             -- 客户端不支持预检查，假定位置有效
-            remaining = remaining - 1
             table.insert(valid_clients, client)
-
-            if remaining == 0 then
-                callback(true, valid_clients)
-            end
+            finish_one()
         end
     end
 end
@@ -1043,17 +1141,12 @@ end
 --- @param params lsp.RenameParams
 --- @return boolean ok 总是 true（保留向后兼容）
 function ClassLsp:ExecuteRename(clients, buffer_id, params)
-    local count = #clients
-    local completed = 0
-
     for _, client in ipairs(clients) do
-        local handler = client.handlers[self.rename_feature]
-            or lsp.handlers[self.rename_feature]
+        local handler = (
+            client.handlers and client.handlers[self.rename_feature]
+        ) or lsp.handlers[self.rename_feature]
 
-        client:request(self.rename_feature, params, function(...)
-            handler(...)
-            completed = completed + 1
-        end, buffer_id)
+        client:request(self.rename_feature, params, handler, buffer_id)
     end
 
     return true

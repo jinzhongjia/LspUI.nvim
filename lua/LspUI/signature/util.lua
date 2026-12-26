@@ -27,7 +27,7 @@ function M.get_clients(buffer_id)
 end
 
 --- @param buffer_id number buffer's id
---- @param callback fun(result: lsp.SignatureHelp|nil, client_name:string|nil) callback function
+--- @param callback fun(result: lsp.SignatureHelp|nil, client_name:string|nil, offset_encoding:string|nil) callback function
 local function request(buffer_id, callback)
     if not api.nvim_buf_is_valid(buffer_id) then
         return
@@ -47,7 +47,7 @@ local function request(buffer_id, callback)
     local client = clients[1] -- 只使用第一个支持签名功能的客户端
     local params = lsp.util.make_position_params(0, client.offset_encoding)
 
-    local _, cancel = client:request(
+    local ok, request_id = client:request(
         signature_feature,
         params,
         function(err, result, _, _)
@@ -56,12 +56,16 @@ local function request(buffer_id, callback)
             if err then
                 return
             end
-            callback(result, client.name)
+            callback(result, client.name, client.offset_encoding)
         end,
         buffer_id
     )
 
-    pending_cancel = cancel
+    if ok then
+        pending_cancel = function()
+            client:cancel_request(request_id)
+        end
+    end
 end
 
 -- 处理签名请求和展示
@@ -74,7 +78,7 @@ local function signature_handle()
         return
     end
 
-    request(current_buffer, function(result, client_name)
+    request(current_buffer, function(result, client_name, offset_encoding)
         -- 更精确的插入模式检查：i, ic, ix, R, Rc, Rv, Rx
         local mode = api.nvim_get_mode().mode
         if not mode:match("^[iR]") then
@@ -95,7 +99,13 @@ local function signature_handle()
         -- 清除旧的渲染并设置新的
         M.clean_render(current_buffer)
         local current_window = api.nvim_get_current_win()
-        M.render(result, current_buffer, current_window, client_name)
+        M.render(
+            result,
+            current_buffer,
+            current_window,
+            client_name,
+            offset_encoding
+        )
     end)
 end
 
@@ -103,8 +113,11 @@ end
 --- @param buffer_id integer
 --- @param _win integer window id (unused)
 --- @param _client_name string|nil client name (unused)
-function M.render(data, buffer_id, _win, _client_name)
-    local info = sig_lib.build_signature_info(data)
+--- @param _offset_encoding string|nil LSP position encoding (unused: label offsets are UTF-16)
+function M.render(data, buffer_id, _win, _client_name, _offset_encoding)
+    -- ParameterInformation.label offsets are always UTF-16 per the LSP spec,
+    -- regardless of the negotiated position encoding
+    local info = sig_lib.build_signature_info(data, "utf-16")
     cached_signature_info[buffer_id] = info
 
     local active_label = sig_lib.get_active_parameter_label(info)
@@ -112,12 +125,18 @@ function M.render(data, buffer_id, _win, _client_name)
         return
     end
 
+    local clean_label = active_label:gsub("[\r\n]+", " ")
+    local line_count = api.nvim_buf_line_count(buffer_id)
+    if line_count == 0 then
+        return
+    end
+
     local current_line = fn.line(".")
-    local row = math.max(0, current_line - 2)
-    local col = fn.virtcol(".") - 1
+    local row = math.min(math.max(0, current_line - 2), line_count - 1)
+    local col = math.max(0, fn.virtcol(".") - 1)
 
     local render_text =
-        string.format("%s %s", config.options.signature.icon, active_label)
+        string.format("%s %s", config.options.signature.icon, clean_label)
 
     api.nvim_buf_set_extmark(buffer_id, signature_namespace, row, 0, {
         virt_text = { { render_text, "LspUI_Signature" } },
@@ -186,23 +205,42 @@ function M.autocmd()
         "Signature update when CursorMovedI or InsertEnter"
     )
 
-    -- LSP 分离事件 - 清理和移除缓冲区
-    -- 修复: 使用 args.buf 而不是 nvim_get_current_buf()
+    -- LSP 分离事件 - 仅当没有其他支持 signatureHelp 的客户端时清理
     create_autocmd("LspDetach", function(args)
         local buffer_id = args.buf
-        M.clean_render(buffer_id)
-        buffer_set[buffer_id] = nil
+        local detached_id = args.data and args.data.client_id
+        local remaining = M.get_clients(buffer_id)
+        local has_other = false
+        if remaining then
+            for _, client in ipairs(remaining) do
+                if client.id ~= detached_id then
+                    has_other = true
+                    break
+                end
+            end
+        end
+        if not has_other then
+            M.clean_render(buffer_id)
+            buffer_set[buffer_id] = nil
+        end
     end, "Clean signature when LSP detached")
 
-    -- 缓冲区删除事件 - 防止内存泄漏
-    create_autocmd("BufDelete", function(args)
+    -- 缓冲区删除/销毁事件 - 防止内存泄漏
+    create_autocmd({ "BufDelete", "BufWipeout" }, function(args)
         local bufnr = args.buf
         M.clean_render(bufnr)
         buffer_set[bufnr] = nil
     end, "Clean signature data when buffer is deleted")
 
-    -- 离开插入模式或窗口时 - 清理虚拟文本
+    -- 离开插入模式或窗口时 - 清理虚拟文本并取消挂起请求
     create_autocmd({ "InsertLeave", "WinLeave" }, function()
+        if signature_handler_cleanup then
+            signature_handler_cleanup()
+        end
+        if pending_cancel then
+            pcall(pending_cancel)
+            pending_cancel = nil
+        end
         local current_buffer = api.nvim_get_current_buf()
         M.clean_render(current_buffer)
     end, "Clean signature virtual text when InsertLeave or WinLeave")
@@ -211,7 +249,8 @@ end
 -- 移除自动命令
 function M.deautocmd()
     if signature_group then
-        api.nvim_del_augroup_by_id(signature_group)
+        pcall(api.nvim_del_augroup_by_id, signature_group)
+        signature_group = nil
     end
 
     -- 清理防抖计时器资源
@@ -225,6 +264,9 @@ function M.deautocmd()
         pcall(pending_cancel)
         pending_cancel = nil
     end
+
+    buffer_set = {}
+    cached_signature_info = {}
 end
 
 -- 提供用于状态栏的签名信息

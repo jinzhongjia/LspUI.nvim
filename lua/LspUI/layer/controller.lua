@@ -1,5 +1,4 @@
 local api = vim.api
-local fn = vim.fn
 local ClassLsp = require("LspUI.layer.lsp")
 local ClassMainView = require("LspUI.layer.main_view")
 local ClassSubView = require("LspUI.layer.sub_view")
@@ -19,6 +18,27 @@ local ns_source_highlight = api.nvim_create_namespace("LspUI_source_highlight")
 local ICON_OPEN = "\u{25BC}" -- ▼
 local ICON_FOLDED = "\u{25B6}" -- ▶
 local ICON_BYTE_LEN = 3
+
+--- 将光标坐标钳制到目标 buffer 的合法范围内
+---@param buf integer
+---@param line integer 1-based 行号
+---@param col integer 0-based 列号
+---@return integer, integer
+local function clamp_cursor(buf, line, col)
+    if not buf or not api.nvim_buf_is_valid(buf) then
+        return math.max(1, line), math.max(0, col)
+    end
+    local line_count = math.max(1, api.nvim_buf_line_count(buf))
+    local safe_line = math.min(math.max(1, line), line_count)
+    local line_text = api.nvim_buf_get_lines(
+        buf,
+        safe_line - 1,
+        safe_line,
+        false
+    )[1] or ""
+    local safe_col = math.min(math.max(0, col), #line_text)
+    return safe_line, safe_col
+end
 
 ---@class LspUIVirtualScrollState
 ---@field enabled boolean 是否启用虚拟滚动
@@ -59,7 +79,8 @@ local ICON_BYTE_LEN = 3
 ---@field _original_winbar string?
 ---@field _line_map LspUILineMap 行号到 URI 和 range 的映射表（性能优化：O(1) 查找）
 ---@field _debounce_delay integer 防抖延迟（毫秒）
----@field _debounce_timer integer? vim.fn.timer_start 返回的 timer id
+---@field _debounced_cursor_moved fun()? 防抖后的光标移动处理器
+---@field _debounce_cleanup fun()? 防抖 timer 清理函数
 ---@field _current_method_name string? 当前 LSP 方法名（用于 jump history 记录）
 local controller_singleton = nil
 
@@ -183,6 +204,15 @@ function ClassController:New()
     api.nvim_create_augroup("LspUI_SubView", { clear = true })
 
     api.nvim_create_augroup("LspUI_AutoClose", { clear = true })
+
+    obj._debounced_cursor_moved, obj._debounce_cleanup = tools.debounce(
+        function()
+            if obj._subView:Valid() then
+                obj:_onCursorMoved()
+            end
+        end,
+        obj._debounce_delay
+    )
 
     return obj
 end
@@ -401,11 +431,7 @@ function ClassController:_generateContentForData(
         }
 
         -- 折叠状态下不需要处理代码行（避免无谓的 bufload + 字符串操作）
-        if item.fold then
-            goto continue
-        end
-
-        do
+        if not item.fold then
             local filetype = tools.detect_filetype(file_full_name)
             local uri_rows = {}
             for _, range in ipairs(item.range) do
@@ -453,7 +479,6 @@ function ClassController:_generateContentForData(
                 end
             end
         end
-        ::continue::
     end
 
     return content, hl_lines, extmarks, syntax_regions, max_width
@@ -620,10 +645,10 @@ function ClassController:_setupSubViewKeyBindings()
     }
 
     for key, callback in pairs(keyBindings) do
-        api.nvim_buf_set_keymap(buf, "n", key, "", {
+        vim.keymap.set("n", key, callback, {
+            buffer = buf,
             nowait = true,
-            noremap = true,
-            callback = callback,
+            silent = true,
         })
     end
 
@@ -651,10 +676,10 @@ function ClassController:_setupMainViewKeyBindings()
     }
 
     for key, callback in pairs(keyBindings) do
-        api.nvim_buf_set_keymap(buf, "n", key, "", {
+        vim.keymap.set("n", key, callback, {
+            buffer = buf,
             nowait = true,
-            noremap = true,
-            callback = callback,
+            silent = true,
         })
     end
 end
@@ -729,10 +754,9 @@ function ClassController:_onCursorMoved()
         -- 设置光标位置
         local win = self._mainView:GetWinID()
         if win then
-            api.nvim_win_set_cursor(
-                win,
-                { range.start.line + 1, range.start.character }
-            )
+            local safe_line, safe_col =
+                clamp_cursor(bufId, range.start.line + 1, range.start.character)
+            api.nvim_win_set_cursor(win, { safe_line, safe_col })
 
             -- 居中显示
             api.nvim_win_call(win, function()
@@ -759,10 +783,12 @@ function ClassController:_checkAndLoadMore()
         return
     end
 
-    if
-        self._virtual_scroll.loaded_file_count
-        >= self._virtual_scroll.total_file_count
-    then
+    local vs = self._virtual_scroll
+    if vs.search_mode then
+        if vs.loaded_match_count >= vs.total_match_count then
+            return
+        end
+    elseif vs.loaded_file_count >= vs.total_file_count then
         return
     end
 
@@ -938,30 +964,18 @@ end
 
 --- @private
 function ClassController:_debouncedCursorMoved()
-    -- 清除之前的定时器
-    if self._debounce_timer then
-        vim.fn.timer_stop(self._debounce_timer)
-        self._debounce_timer = nil
+    if self._debounced_cursor_moved then
+        self._debounced_cursor_moved()
+    elseif self._subView:Valid() then
+        self:_onCursorMoved()
     end
-
-    -- 创建新的定时器
-    self._debounce_timer = vim.fn.timer_start(self._debounce_delay, function()
-        -- 在主线程中执行
-        vim.schedule(function()
-            -- 确保视图仍然有效
-            if self._subView:Valid() then
-                self:_onCursorMoved()
-            end
-        end)
-    end)
 end
 
 --- 立即刷新光标更新，取消待处理的防抖定时器
 ---@private
 function ClassController:_flushCursorUpdate()
-    if self._debounce_timer then
-        vim.fn.timer_stop(self._debounce_timer)
-        self._debounce_timer = nil
+    if self._debounce_cleanup then
+        self._debounce_cleanup()
     end
     if self._subView:Valid() then
         self:_onCursorMoved()
@@ -1184,13 +1198,20 @@ function ClassController:Go(method_name, buffer_id, params, origin_win)
             end
 
             -- 准备跳转信息
-            local target_line = single_range.selection_start.line + 1
-            local target_col = single_range.selection_start.character
+            local target_pos = single_range.selection_start
+                or single_range.start
+            local target_line = target_pos.line + 1
+            local target_col = target_pos.character
             local target_buf = vim.uri_to_bufnr(single_uri)
 
             -- 获取配置
             local history_config = config.options.jump_history or {}
             local smart_config = history_config.smart_jumplist or {}
+
+            -- 切回触发窗口再跳转，避免在浮窗或侧边栏中打开文件
+            if self.origin_win and api.nvim_win_is_valid(self.origin_win) then
+                api.nvim_set_current_win(self.origin_win)
+            end
 
             -- 1️⃣ 记录到原生 jumplist（智能判断）
             tools.smart_save_to_jumplist(target_buf, target_line, {
@@ -1225,7 +1246,12 @@ function ClassController:Go(method_name, buffer_id, params, origin_win)
             end
 
             -- 设置光标位置 - 使用选择范围而不是整个范围
-            api.nvim_win_set_cursor(0, { target_line, target_col })
+            local safe_line, safe_col = clamp_cursor(
+                api.nvim_get_current_buf(),
+                target_line,
+                target_col
+            )
+            api.nvim_win_set_cursor(0, { safe_line, safe_col })
 
             -- 3️⃣ 确保目标位置也被记录
             tools.save_target_to_jumplist()
@@ -1246,11 +1272,35 @@ function ClassController:Go(method_name, buffer_id, params, origin_win)
             end
         end
 
+        -- 清理上一次查询遗留的选中与搜索状态
+        self._current_item = {}
+        local sub_buf = self._subView:GetBufID()
+        if self._search_state and self._search_state.enabled then
+            if sub_buf then
+                search.clear_search(sub_buf, self._search_state)
+            else
+                -- previous view was closed: its buffer is gone, state is stale
+                self._search_state.enabled = false
+                self._search_state.pattern = ""
+                self._search_state.matches = {}
+                self._search_state.match_count = 0
+                self._search_state.current_index = 0
+            end
+        end
+        if self._virtual_scroll then
+            self._virtual_scroll.search_mode = false
+            self._virtual_scroll.matched_uri_list = {}
+            self._virtual_scroll.loaded_match_count = 0
+            self._virtual_scroll.total_match_count = 0
+        end
+
         -- 渲染视图，无论视图是否已存在
         self:RenderViews()
 
         -- 绑定键映射
         self:_setupSubViewKeyBindings()
+        -- search state was reset above; refresh the stale winbar status
+        self:_updateSearchStatus()
 
         -- 设置光标位置
         local win = self._subView:GetWinID()
@@ -1281,12 +1331,8 @@ function ClassController:RenderViews()
         local bufId = self._subView:GetBufID()
         if bufId then
             -- 既然视图存在，只需清理而不销毁
-            api.nvim_buf_clear_namespace(
-                bufId,
-                api.nvim_create_namespace("LspUISubView"),
-                0,
-                -1
-            )
+            api.nvim_buf_clear_namespace(bufId, ns_directory, 0, -1)
+            api.nvim_buf_clear_namespace(bufId, ns_path_extmarks, 0, -1)
         end
     end
 
@@ -1414,8 +1460,9 @@ function ClassController:ActionJump(cmd)
     end
 
     -- 准备跳转目标信息
-    local target_line = item.range.selection_start.line + 1
-    local target_col = item.range.selection_start.character
+    local target_pos = item.range.selection_start or item.range.start
+    local target_line = target_pos.line + 1
+    local target_col = target_pos.character
     local target_buf = item.buffer_id
 
     -- 获取配置
@@ -1423,7 +1470,7 @@ function ClassController:ActionJump(cmd)
     local smart_config = history_config.smart_jumplist or {}
 
     -- 1️⃣ 记录到原生 jumplist（智能判断）
-    if api.nvim_win_is_valid(self.origin_win) then
+    if self.origin_win and api.nvim_win_is_valid(self.origin_win) then
         api.nvim_win_call(self.origin_win, function()
             tools.smart_save_to_jumplist(target_buf, target_line, {
                 min_distance = smart_config.min_distance or 5,
@@ -1479,7 +1526,9 @@ function ClassController:ActionJump(cmd)
     end
 
     -- 设置光标位置 - 使用选择范围
-    api.nvim_win_set_cursor(0, { target_line, target_col })
+    local safe_line, safe_col =
+        clamp_cursor(api.nvim_get_current_buf(), target_line, target_col)
+    api.nvim_win_set_cursor(0, { safe_line, safe_col })
 
     -- 3️⃣ 确保目标位置也被记录到 jumplist
     tools.save_target_to_jumplist()
@@ -1786,10 +1835,11 @@ end
 
 --- 关闭 SubView/MainView，清理 hl 与防抖 timer
 function ClassController:ActionQuit()
-    if self._debounce_timer then
-        vim.fn.timer_stop(self._debounce_timer)
-        self._debounce_timer = nil
+    if self._debounce_cleanup then
+        self._debounce_cleanup()
     end
+
+    pcall(api.nvim_clear_autocmds, { group = "LspUI_AutoClose" })
 
     -- 先清除主视图的高亮
     if self._mainView:Valid() then
@@ -2064,7 +2114,7 @@ function ClassController:ActionSearchNext()
     end
 
     local winid = self._subView:GetWinID()
-    if not winid then
+    if not winid or not api.nvim_win_is_valid(winid) then
         return
     end
 
@@ -2073,7 +2123,9 @@ function ClassController:ActionSearchNext()
 
     if next_line then
         api.nvim_win_set_cursor(winid, { next_line + 1, 0 })
-        vim.cmd("norm! zz") -- 居中显示
+        api.nvim_win_call(winid, function()
+            vim.cmd("norm! zz") -- 居中显示
+        end)
     end
 end
 
@@ -2087,7 +2139,7 @@ function ClassController:ActionSearchPrev()
     end
 
     local winid = self._subView:GetWinID()
-    if not winid then
+    if not winid or not api.nvim_win_is_valid(winid) then
         return
     end
 
@@ -2096,7 +2148,9 @@ function ClassController:ActionSearchPrev()
 
     if prev_line then
         api.nvim_win_set_cursor(winid, { prev_line + 1, 0 })
-        vim.cmd("norm! zz") -- 居中显示
+        api.nvim_win_call(winid, function()
+            vim.cmd("norm! zz") -- 居中显示
+        end)
     end
 end
 
@@ -2123,33 +2177,29 @@ function ClassController:ActionShowHistory()
     end
 
     -- 获取显示内容和高亮信息
-    local lines, highlight_infos = jump_history.get_display_lines(state)
+    local lines, _ = jump_history.get_display_lines(state)
 
     -- 创建浮动窗口
     local buf = api.nvim_create_buf(false, true)
     vim.bo[buf].bufhidden = "wipe"
     vim.bo[buf].buftype = "nofile"
-    vim.bo[buf].modifiable = true
-    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-    vim.bo[buf].modifiable = false
-
-    -- 设置 filetype 以触发语法高亮（通过 ftplugin）
     vim.bo[buf].filetype = "LspUIJumpHistory"
 
-    -- 计算窗口大小
-    local ui = api.nvim_list_uis()[1]
+    -- 计算窗口大小（不依赖 api.nvim_list_uis()[1]，headless 下同样安全）
+    local total_width = tools.get_max_width()
+    local total_height = tools.get_max_height()
     -- 宽度：在小屏幕上使用 80%，但最大不超过 120 列（适合跳转历史的内容宽度）
-    local width = math.min(math.floor(ui.width * 0.8), 120)
+    local width = math.max(1, math.min(math.floor(total_width * 0.8), 120))
     local max_height = config.options.jump_history.win_max_height or 20
-    local height = math.min(#lines, max_height)
+    local height = math.max(1, math.min(#lines, max_height))
 
     -- 居中位置
     local win_opts = {
         relative = "editor",
         width = width,
         height = height,
-        col = (ui.width - width) / 2,
-        row = (ui.height - height) / 2,
+        col = math.max(0, math.floor((total_width - width) / 2)),
+        row = math.max(0, math.floor((total_height - height) / 2)),
         style = "minimal",
         border = "rounded",
         title = " Jump History ",
@@ -2159,119 +2209,141 @@ function ClassController:ActionShowHistory()
     local win = api.nvim_open_win(buf, true, win_opts)
     vim.wo[win].winhl = "Normal:Normal,FloatBorder:FloatBorder"
 
-    -- 添加高亮
     local ns = api.nvim_create_namespace("LspUIJumpHistory")
+    local sep = "│"
+    local sep_len = #sep
 
-    -- 高亮标题行（第1行）
-    vim.hl.range(
-        buf,
-        ns,
-        "Title",
-        { 0, 0 },
-        { 0, -1 },
-        { priority = vim.hl.priorities.user }
-    )
+    local function refresh_history_display()
+        local new_lines, new_hl_infos = jump_history.get_display_lines(state)
 
-    -- 高亮分隔线（第2行和倒数第2行）
-    vim.hl.range(
-        buf,
-        ns,
-        "Comment",
-        { 1, 0 },
-        { 1, -1 },
-        { priority = vim.hl.priorities.user }
-    )
+        api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+        api.nvim_buf_clear_namespace(buf, ns_source_highlight, 0, -1)
 
-    if #lines > 2 then
-        vim.hl.range(
-            buf,
-            ns,
-            "Comment",
-            { #lines - 2, 0 },
-            { #lines - 2, -1 },
-            { priority = vim.hl.priorities.user }
-        )
-    end
+        vim.bo[buf].modifiable = true
+        api.nvim_buf_set_lines(buf, 0, -1, false, new_lines)
+        vim.bo[buf].modifiable = false
 
-    -- 高亮历史项
-    for i = 3, #lines - 2 do
-        local line = lines[i]
-        if line and line ~= "" then
-            -- 时间戳高亮 [HH:MM:SS]
-            local time_start, time_end = line:find("%[%d%d:%d%d:%d%d%]")
-            if time_start then
-                vim.hl.range(
-                    buf,
-                    ns,
-                    "Number",
-                    { i - 1, time_start - 1 },
-                    { i - 1, time_end },
-                    { priority = vim.hl.priorities.user }
-                )
-            end
-
-            -- LSP 类型高亮（在第一个 │ 之前）
-            local first_sep = line:find("│")
-            if first_sep and time_end then
-                vim.hl.range(
-                    buf,
-                    ns,
-                    "Function",
-                    { i - 1, time_end + 1 },
-                    { i - 1, first_sep - 1 },
-                    { priority = vim.hl.priorities.user }
-                )
-            end
-
-            -- 文件路径高亮（两个 │ 之间）
-            local second_sep = line:find("│", first_sep + 1)
-            if first_sep and second_sep then
-                vim.hl.range(
-                    buf,
-                    ns,
-                    "Directory",
-                    { i - 1, first_sep + 1 },
-                    { i - 1, second_sep - 1 },
-                    { priority = vim.hl.priorities.user }
-                )
-            end
+        -- 高亮标题行（第1行）
+        if #new_lines > 0 then
+            vim.hl.range(
+                buf,
+                ns,
+                "Title",
+                { 0, 0 },
+                { 0, -1 },
+                { priority = vim.hl.priorities.user }
+            )
         end
-    end
 
-    -- 应用代码上下文的语法高亮
-    self:_applyHistoryCodeHighlights(buf, highlight_infos)
+        -- 高亮分隔线（第2行和倒数第2行）
+        if #new_lines > 1 then
+            vim.hl.range(
+                buf,
+                ns,
+                "Comment",
+                { 1, 0 },
+                { 1, -1 },
+                { priority = vim.hl.priorities.user }
+            )
+        end
 
-    -- 高亮底部快捷键提示（最后一行）
-    if #lines > 0 then
-        local help_line = lines[#lines]
-        local highlight_keys = {
-            { pattern = "<CR>", hl = "Special" },
-            { pattern = "d", hl = "WarningMsg" },
-            { pattern = "c", hl = "ErrorMsg" },
-            { pattern = "q", hl = "Special" },
-        }
+        if #new_lines > 2 then
+            vim.hl.range(
+                buf,
+                ns,
+                "Comment",
+                { #new_lines - 2, 0 },
+                { #new_lines - 2, -1 },
+                { priority = vim.hl.priorities.user }
+            )
+        end
 
-        for _, key_info in ipairs(highlight_keys) do
-            local start_pos = 1
-            while true do
-                local key_start, key_end =
-                    help_line:find(key_info.pattern, start_pos, true)
-                if not key_start then
-                    break
+        -- 高亮历史项
+        for i = 3, #new_lines - 2 do
+            local line = new_lines[i]
+            if line and line ~= "" then
+                -- 时间戳高亮 [HH:MM:SS]
+                local time_start, time_end = line:find("%[%d%d:%d%d:%d%d%]")
+                if time_start then
+                    vim.hl.range(
+                        buf,
+                        ns,
+                        "Number",
+                        { i - 1, time_start - 1 },
+                        { i - 1, time_end },
+                        { priority = vim.hl.priorities.user }
+                    )
                 end
 
-                vim.hl.range(
-                    buf,
-                    ns,
-                    key_info.hl,
-                    { #lines - 1, key_start - 1 },
-                    { #lines - 1, key_end },
-                    { priority = vim.hl.priorities.user + 1 }
-                )
-                start_pos = key_end + 1
+                local first_sep = line:find(sep, 1, true)
+                -- LSP 类型高亮（在第一个 │ 之前）
+                if first_sep and time_end then
+                    vim.hl.range(
+                        buf,
+                        ns,
+                        "Function",
+                        { i - 1, time_end + 1 },
+                        { i - 1, first_sep - 1 },
+                        { priority = vim.hl.priorities.user }
+                    )
+                end
+
+                -- 文件路径高亮（两个 │ 之间，跳过 3 字节 UTF-8 分隔符）
+                if first_sep then
+                    local second_sep = line:find(sep, first_sep + sep_len, true)
+                    if second_sep then
+                        vim.hl.range(
+                            buf,
+                            ns,
+                            "Directory",
+                            { i - 1, first_sep + sep_len - 1 },
+                            { i - 1, second_sep - 1 },
+                            { priority = vim.hl.priorities.user }
+                        )
+                    end
+                end
             end
         end
+
+        -- 应用代码上下文的语法高亮
+        self:_applyHistoryCodeHighlights(buf, new_hl_infos)
+
+        -- 高亮底部快捷键提示（最后一行）
+        if #new_lines > 0 then
+            local help_line = new_lines[#new_lines]
+            local highlight_keys = {
+                { pattern = "<CR>", hl = "Special" },
+                { pattern = "d", hl = "WarningMsg" },
+                { pattern = "c", hl = "ErrorMsg" },
+                { pattern = "q", hl = "Special" },
+            }
+
+            for _, key_info in ipairs(highlight_keys) do
+                local start_pos = 1
+                while true do
+                    local key_start, key_end =
+                        help_line:find(key_info.pattern, start_pos, true)
+                    if not key_start then
+                        break
+                    end
+
+                    vim.hl.range(
+                        buf,
+                        ns,
+                        key_info.hl,
+                        { #new_lines - 1, key_start - 1 },
+                        { #new_lines - 1, key_end },
+                        { priority = vim.hl.priorities.user + 1 }
+                    )
+                    start_pos = key_end + 1
+                end
+            end
+        end
+
+        return new_lines
     end
+
+    refresh_history_display()
 
     -- 设置光标到最新记录（第3行，跳过标题）
     if #state.items > 0 then
@@ -2317,7 +2389,9 @@ function ClassController:ActionShowHistory()
             end
 
             -- 设置光标位置
-            api.nvim_win_set_cursor(0, { item.line, item.col })
+            local safe_line, safe_col =
+                clamp_cursor(api.nvim_get_current_buf(), item.line, item.col)
+            api.nvim_win_set_cursor(0, { safe_line, safe_col })
             vim.cmd("norm! zz")
 
             notify.Info(
@@ -2340,18 +2414,15 @@ function ClassController:ActionShowHistory()
         )
 
         if item_index and jump_history.remove_item(state, item_index) then
-            -- 刷新显示
-            local new_lines = jump_history.get_display_lines(state)
-            vim.bo[buf].modifiable = true
-            api.nvim_buf_set_lines(buf, 0, -1, false, new_lines)
-            vim.bo[buf].modifiable = false
+            local new_lines = refresh_history_display()
 
             -- 调整光标位置
             local new_line = math.min(line_num, #new_lines - 2)
             if new_line < 3 then
                 new_line = 3
             end
-            api.nvim_win_set_cursor(win, { new_line, 0 })
+            local safe_line, safe_col = clamp_cursor(buf, new_line, 0)
+            api.nvim_win_set_cursor(win, { safe_line, safe_col })
 
             notify.Info("History item deleted")
         end
@@ -2363,13 +2434,7 @@ function ClassController:ActionShowHistory()
             vim.fn.confirm("Clear all jump history?", "&Yes\n&No", 2)
         if confirm == 1 then
             jump_history.clear_history(state)
-
-            -- 刷新显示
-            local new_lines = jump_history.get_display_lines(state)
-            vim.bo[buf].modifiable = true
-            api.nvim_buf_set_lines(buf, 0, -1, false, new_lines)
-            vim.bo[buf].modifiable = false
-
+            refresh_history_display()
             notify.Info("Jump history cleared")
         end
     end

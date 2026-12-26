@@ -22,18 +22,17 @@ end
 ---@param clients vim.lsp.Client[] LSP客户端数组
 ---@param buffer_id integer 包含重命名目标的缓冲区ID
 ---@param position_param table LSP位置参数
+---@param entry_mode string 触发 rename 前的编辑器模式
 local function setup_view_bindings(
     view,
     old_name,
     clients,
     buffer_id,
-    position_param
+    position_param,
+    entry_mode
 )
     -- 获取LSP处理器实例
     local lsp_handler = ClassLsp:New()
-
-    -- 记录进入时的模式
-    local entry_mode = api.nvim_get_mode().mode
 
     -- 创建自动命令组
     local autocmd_group_id =
@@ -44,15 +43,21 @@ local function setup_view_bindings(
     -- 执行重命名的键绑定（支持多种模式）
     for _, mode in ipairs({ "i", "n", "v" }) do
         view:KeyMap(mode, config.options.rename.key_binding.exec, function()
-            local new_name = vim.trim(api.nvim_get_current_line())
+            local buf_id = view:GetBufID()
+            local new_name = ""
+            if buf_id and api.nvim_buf_is_valid(buf_id) then
+                new_name = vim.trim(
+                    api.nvim_buf_get_lines(buf_id, 0, 1, false)[1] or ""
+                )
+            end
 
-            -- 仅当名称有变化时执行重命名
-            if old_name ~= new_name then
+            view:Destroy()
+
+            -- 仅当名称非空且有变化时执行重命名
+            if new_name ~= "" and old_name ~= new_name then
                 position_param.newName = new_name
 
-                -- 使用防抖处理器确保不重复执行
                 vim.schedule(function()
-                    -- 尝试执行重命名
                     local success = lsp_handler:ExecuteRename(
                         clients,
                         buffer_id,
@@ -70,21 +75,18 @@ local function setup_view_bindings(
                             )
                         )
                     end
-
-                    -- 恢复到进入时的模式
-                    if
-                        entry_mode == "n"
-                        or entry_mode == "v"
-                        or entry_mode == "V"
-                        or entry_mode == ""
-                    then
-                        vim.cmd("stopinsert")
-                    end
-                    -- 如果是插入模式，不需要特殊处理，默认就是插入模式
                 end)
             end
 
-            view:Destroy()
+            -- 无论是否提交新名称，都恢复到触发前的模式
+            if
+                entry_mode == "n"
+                or entry_mode == "v"
+                or entry_mode == "V"
+                or entry_mode == ""
+            then
+                vim.cmd("stopinsert")
+            end
         end, "Execute Rename")
     end
 
@@ -104,8 +106,15 @@ local function setup_view_bindings(
             return
         end
 
-        local now_name = api.nvim_get_current_line()
-        local len = calculate_length(now_name)
+        local buf_id = view:GetBufID()
+        if not buf_id or not api.nvim_buf_is_valid(buf_id) then
+            return
+        end
+        local now_name = api.nvim_buf_get_lines(buf_id, 0, 1, false)[1] or ""
+        local len = math.min(
+            calculate_length(now_name),
+            math.max(10, tools.get_max_width() - 4)
+        )
 
         local win_id = view:GetWinID()
         if win_id and api.nvim_win_is_valid(win_id) then
@@ -148,13 +157,23 @@ end
 ---@param buffer_id integer 缓冲区ID
 ---@param old_name string 原始名称
 ---@param position_param table LSP位置参数
-local function render_rename_view(clients, buffer_id, old_name, position_param)
+---@param entry_mode string 触发 rename 前的编辑器模式
+local function render_rename_view(
+    clients,
+    buffer_id,
+    old_name,
+    position_param,
+    entry_mode
+)
     -- 根据配置决定宽度
     local width
     if config.options.rename.fixed_width then
         width = config.options.rename.width
     else
-        width = calculate_length(old_name)
+        width = math.min(
+            calculate_length(old_name),
+            math.max(10, tools.get_max_width() - 4)
+        )
     end
 
     local view = ClassView:New(true)
@@ -195,7 +214,14 @@ local function render_rename_view(clients, buffer_id, old_name, position_param)
     end
 
     -- 设置键绑定和自动命令
-    setup_view_bindings(view, old_name, clients, buffer_id, position_param)
+    setup_view_bindings(
+        view,
+        old_name,
+        clients,
+        buffer_id,
+        position_param,
+        entry_mode
+    )
 end
 
 -- 执行重命名操作
@@ -210,6 +236,8 @@ function M.done(clients, buffer_id, window_id, old_name)
         return
     end
 
+    local entry_mode = api.nvim_get_mode().mode
+
     -- 获取LSP处理器实例
     local lsp_handler = ClassLsp:New()
 
@@ -223,7 +251,14 @@ function M.done(clients, buffer_id, window_id, old_name)
     lsp_handler:CheckRenamePosition(
         buffer_id,
         position_param,
-        function(can_rename, valid_clients, error_msg)
+        function(can_rename, valid_clients, error_msg, placeholder)
+            if
+                not api.nvim_buf_is_valid(buffer_id)
+                or api.nvim_get_current_buf() ~= buffer_id
+            then
+                return
+            end
+
             if not can_rename then
                 notify.Info(error_msg or "Cannot rename at this position")
                 return
@@ -234,12 +269,17 @@ function M.done(clients, buffer_id, window_id, old_name)
                 return
             end
 
+            local initial_name = (placeholder and placeholder ~= "")
+                    and placeholder
+                or old_name
+
             -- 渲染重命名视图
             render_rename_view(
                 valid_clients,
                 buffer_id,
-                old_name,
-                position_param
+                initial_name,
+                position_param,
+                entry_mode
             )
         end
     )

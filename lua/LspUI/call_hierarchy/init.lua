@@ -57,7 +57,4 @@ M.run = function(method)
     interface.go(method_name, current_buffer, params)
 end
 
--- 初始化模块
-M:Init()
-
 return M

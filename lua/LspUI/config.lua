@@ -152,31 +152,6 @@ local default_pos_keybind_config = {
     secondary_border = "single",
 }
 
--- Now, this is not available
--- TODO: replace pos_keybind_config with pos_config
---
---- @type LspUI_pos_config
-local default_pos_config = {
-    main_keybind = {
-        back = "<leader>l",
-        hide_secondary = "<leader>h",
-    },
-    secondary_keybind = {
-        jump = "o",
-        jump_split = "sh",
-        jump_vsplit = "sv",
-        jump_tab = "t",
-        quit = "q",
-        hide_main = "<leader>h",
-        fold_all = "w",
-        expand_all = "e",
-        enter = "<leader>l",
-    },
-    transparency = default_transparency,
-    main_border = "none",
-    secondary_border = "single",
-}
-
 -- TODO: now, this is not avaiable
 --
 --- @type LspUI_call_hierarchy_config

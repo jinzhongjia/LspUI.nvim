@@ -3,25 +3,14 @@ local ClassController = require("LspUI.layer.controller")
 
 local M = {}
 
--- 当前全局控制器实例引用（便于在本模块内缓存）
----@type ClassController?
-local active_controller
-
----@return ClassController
-local function ensure_controller()
-    if not active_controller then
-        active_controller = ClassController.GetInstance()
-    end
-    ---@cast active_controller ClassController
-    return active_controller
-end
-
 ---@param method_name string 方法名称（参考 ClassLsp.methods 的 key）
 ---@param bufnr integer 缓冲区号
 ---@param params lsp.TextDocumentPositionParams LSP请求参数
 function M.go(method_name, bufnr, params)
-    local controller = ensure_controller()
-    controller:Go(method_name, bufnr, params)
+    local controller = ClassController.GetInstance()
+    if controller then
+        controller:Go(method_name, bufnr, params)
+    end
 end
 
 ---@param bufnr integer
@@ -61,7 +50,6 @@ function M.close_all()
         controller:ActionQuit()
     end
     ClassController.ResetInstance()
-    active_controller = nil
 end
 
 return M

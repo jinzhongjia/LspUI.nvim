@@ -259,4 +259,41 @@ T["get_active_parameter_label"]["returns active parameter label"] = function()
     h.eq("b", result)
 end
 
+T["build_signature_info"]["slices utf-16 range labels on multibyte signatures"] = function()
+    local result = child.lua([[
+        local sig = require("LspUI.lib.signature")
+        local label = "f(你好, bar)"
+        local help = {
+            signatures = {
+                {
+                    label = label,
+                    parameters = {
+                        { label = { 2, 4 } },
+                        { label = { 6, 9 } },
+                    },
+                },
+            },
+        }
+        return sig.build_signature_info(help, "utf-16")
+    ]])
+    h.eq("你好", result.parameters[1].label)
+    h.eq("bar", result.parameters[2].label)
+end
+
+T["build_signature_info"]["utf-16 label offsets with an emoji"] = function()
+    local result = child.lua([[
+        local sig = require("LspUI.lib.signature")
+        local help = {
+            signatures = {
+                {
+                    label = "f(😀xxxxZ)",
+                    parameters = { { label = { 7, 8 } } },
+                },
+            },
+        }
+        return sig.build_signature_info(help, "utf-16")
+    ]])
+    h.eq("x", result.parameters[1].label)
+end
+
 return T

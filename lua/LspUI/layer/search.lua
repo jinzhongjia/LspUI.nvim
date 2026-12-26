@@ -35,6 +35,31 @@ function M.clear_highlights(bufnr, state)
     end
 end
 
+--- 将模式中的普通字符转为小写，但保留 `%x` 转义序列（如 `%S`/`%D`/`%W`）
+---@param pattern string
+---@return string
+local function lowercase_pattern(pattern)
+    local out = {}
+    local i = 1
+    local len = #pattern
+    while i <= len do
+        local ch = pattern:sub(i, i)
+        if ch == "%" and pattern:sub(i + 1, i + 1) == "b" and i + 3 <= len then
+            -- `%bxy`: x and y are literal delimiters, lowered like ordinary
+            -- characters (the subject line is lowered too)
+            table.insert(out, "%b" .. pattern:sub(i + 2, i + 3):lower())
+            i = i + 4
+        elseif ch == "%" and i < len then
+            table.insert(out, pattern:sub(i, i + 1))
+            i = i + 2
+        else
+            table.insert(out, ch:lower())
+            i = i + 1
+        end
+    end
+    return table.concat(out)
+end
+
 --- 检查一行是否匹配搜索模式
 --- 支持 Lua 模式匹配（类似正则表达式）
 ---@param line string
@@ -47,7 +72,7 @@ local function line_matches(line, pattern, ignore_case)
     end
 
     local search_line = ignore_case and line:lower() or line
-    local search_pattern = ignore_case and pattern:lower() or pattern
+    local search_pattern = ignore_case and lowercase_pattern(pattern) or pattern
 
     -- 使用 Lua 模式匹配（正则表达式），使用 pcall 捕获无效模式
     local ok, start_pos, end_pos = pcall(function()

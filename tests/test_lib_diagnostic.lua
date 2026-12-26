@@ -438,4 +438,17 @@ T["calculate_dimensions"]["calculates height with wrapping"] = function()
     h.eq(2, result)
 end
 
+T["calculate_dimensions"]["returns positive dimensions for empty lines or tiny screen"] = function()
+    local result = child.lua([[
+        local diag = require("LspUI.lib.diagnostic")
+        local w1, h1 = diag.calculate_dimensions({}, 0.6, 80)
+        local w2, h2 = diag.calculate_dimensions({ "" }, 0.6, 0)
+        return { w1 = w1, h1 = h1, w2 = w2, h2 = h2 }
+    ]])
+    h.eq(1, result.w1)
+    h.eq(0, result.h1)
+    h.eq(1, result.w2)
+    h.eq(1, result.h2)
+end
+
 return T

@@ -151,11 +151,28 @@ end
 -- this func get max height of nvim
 --- @return integer height
 M.get_max_height = function()
+    local laststatus = api.nvim_get_option_value("laststatus", {})
+    local status_height = (
+        laststatus >= 2
+        or (laststatus == 1 and fn.winlayout()[1] ~= "leaf")
+    )
+            and 1
+        or 0
+    local showtabline = api.nvim_get_option_value("showtabline", {})
+    local tabline_height = (
+        showtabline == 2
+        or (showtabline == 1 and #api.nvim_list_tabpages() > 1)
+    )
+            and 1
+        or 0
     -- 减去命令行高度、状态栏和标签页行的高度
-    return api.nvim_get_option_value("lines", {})
-        - api.nvim_get_option_value("cmdheight", {})
-        - (api.nvim_get_option_value("laststatus", {}) > 0 and 1 or 0)
-        - (api.nvim_get_option_value("showtabline", {}) > 0 and 1 or 0)
+    return math.max(
+        1,
+        api.nvim_get_option_value("lines", {})
+            - api.nvim_get_option_value("cmdheight", {})
+            - status_height
+            - tabline_height
+    )
 end
 
 --- @param contents string[]
@@ -243,37 +260,42 @@ end
 --- @return fun() cleanup 显式清理 timer 的函数（模块卸载/buffer 删除时调用）
 function M.debounce(func, delay)
     local timer = nil
+    local seq = 0
 
     local debounced = function(...)
+        local argc = select("#", ...)
         local args = { ... }
-        if timer then
-            timer:stop()
-            timer:close()
-            timer = nil
-        end
+        seq = seq + 1
+        local current_seq = seq
 
-        timer = uv.new_timer()
+        if not timer or timer:is_closing() then
+            timer = uv.new_timer()
+        end
         if timer == nil then
             return
         end
+
+        timer:stop()
         timer:start(
             delay,
             0,
             vim.schedule_wrap(function()
-                func(unpack(args))
-                if timer then
-                    timer:close()
-                    timer = nil
+                if current_seq ~= seq then
+                    return
                 end
+                func(unpack(args, 1, argc))
             end)
         )
     end
 
-    -- 提供清理函数，确保资源释放
+    -- 提供清理函数，确保资源释放并作废已排队的回调
     local cleanup = function()
+        seq = seq + 1
         if timer then
-            timer:stop()
-            timer:close()
+            if not timer:is_closing() then
+                timer:stop()
+                timer:close()
+            end
             timer = nil
         end
     end
@@ -296,8 +318,8 @@ function M.exec_once(callback)
         if is_exec then
             return
         end
-        callback(...)
         is_exec = true
+        callback(...)
     end
 end
 
@@ -307,8 +329,20 @@ end
 -- detect_filetype 结果缓存：同一路径在一次渲染里会被反复查询，
 -- vim.filetype.match 单次 ~0.03ms，路径到 filetype 的映射不会变化
 local filetype_cache = {}
+local ext_map = {
+    ts = "typescript",
+    tsx = "typescriptreact",
+    js = "javascript",
+    jsx = "javascriptreact",
+    py = "python",
+    rb = "ruby",
+}
 
 function M.detect_filetype(file_path)
+    if not file_path or file_path == "" then
+        return ""
+    end
+
     local cached = filetype_cache[file_path]
     if cached ~= nil then
         return cached
@@ -316,17 +350,8 @@ function M.detect_filetype(file_path)
 
     local filetype = vim.filetype.match({ filename = file_path }) or ""
 
-    if not filetype or filetype == "" then
+    if filetype == "" then
         local ext = vim.fn.fnamemodify(file_path, ":e")
-        local ext_map = {
-            ts = "typescript",
-            tsx = "typescriptreact",
-            js = "javascript",
-            jsx = "javascriptreact",
-            py = "python",
-            rb = "ruby",
-            -- 更全面的映射表
-        }
         filetype = ext_map[ext] or ""
     end
 

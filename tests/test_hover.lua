@@ -429,4 +429,63 @@ T["hover markdown"]["short hovers keep server names visible across switches"] = 
     }, result)
 end
 
+T["hover module"]["run works before init without crashing"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup({ hover = { enable = true } })
+        local hover = require("LspUI.hover")
+        local ok, err = pcall(hover.run)
+        return { ok = ok, err = err }
+    ]])
+    h.eq(true, result.ok)
+end
+
+T["hover module"]["GetHovers uses per-client encoding, skips empty, and discards stale"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup({})
+        local ClassHover = require("LspUI.layer.hover")
+        local hover = ClassHover:New()
+
+        local pending_cbs = {}
+        local client_utf8 = {
+            name = "utf8-srv",
+            offset_encoding = "utf-8",
+            server_capabilities = { hoverProvider = true },
+            request = function(self, _, params, cb)
+                table.insert(pending_cbs, { name = self.name, cb = cb })
+                return true
+            end,
+        }
+        local client_empty = {
+            name = "empty-srv",
+            offset_encoding = "utf-16",
+            server_capabilities = { hoverProvider = true },
+            request = function(self, _, params, cb)
+                table.insert(pending_cbs, { name = self.name, cb = cb })
+                return true
+            end,
+        }
+
+        local received = {}
+        -- Request 1 (will become stale)
+        hover:GetHovers({ client_utf8 }, 0, function(tuples)
+            table.insert(received, { req = 1, count = #tuples })
+        end)
+        local stale_cb = pending_cbs[1].cb
+
+        -- Request 2 (active)
+        hover:GetHovers({ client_utf8, client_empty }, 0, function(tuples)
+            table.insert(received, { req = 2, count = #tuples, name = tuples[1] and tuples[1].client.name })
+        end)
+        -- Respond to stale request 1 first
+        stale_cb(nil, { contents = { kind = "markdown", value = "stale" } })
+        -- Respond to active request 2
+        pending_cbs[2].cb(nil, { contents = { kind = "markdown", value = "fresh" } })
+        pending_cbs[3].cb(nil, { contents = { kind = "markdown", value = "   \n  " } })
+
+        hover:Close()
+        return received
+    ]])
+    h.eq({ { req = 2, count = 1, name = "utf8-srv" } }, result)
+end
+
 return T

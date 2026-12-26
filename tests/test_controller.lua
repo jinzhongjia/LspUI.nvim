@@ -490,8 +490,127 @@ T["controller"]["preview covers editor after refresh and toggle"] = function()
         ctl:ActionToggleMainView()
         ctl:ActionToggleMainView()
         ctl._mainView:Option('wrap', false)
+        vim.cmd.redraw()
     ]])
     expect_covered()
+end
+
+T["controller"]["ActionShowHistory works in headless mode"] = function()
+    local result = child.lua([[
+        require("LspUI.config").setup()
+        local ctl = require("LspUI.layer.controller"):New()
+        local ok, err = pcall(function()
+            ctl:ActionShowHistory()
+        end)
+        local win = vim.api.nvim_get_current_win()
+        local is_float = vim.api.nvim_win_get_config(win).relative ~= ""
+        if is_float then
+            vim.api.nvim_win_close(win, true)
+        end
+        return { ok = ok, err = err, is_float = is_float }
+    ]])
+    h.eq(true, result.ok)
+    h.eq(true, result.is_float)
+end
+
+T["controller"]["ClassLsp handles LocationLink, CallHierarchy selection, and single client"] = function()
+    local result = child.lua([[
+        local ClassLsp = require("LspUI.layer.lsp")
+        local lsp_obj = ClassLsp:New()
+        lsp_obj._method = ClassLsp.methods.definition
+        lsp_obj._origin_uri = "file:///tmp/origin.lua"
+
+        local ready = lsp_obj:CheckClientsReady({
+            name = "single-srv",
+            server_capabilities = { definitionProvider = true },
+        })
+
+        local data = {}
+        lsp_obj:_processLspResult({
+            targetUri = "file:///tmp/target.lua",
+            targetRange = {
+                start = { line = 1, character = 0 },
+                ["end"] = { line = 3, character = 5 },
+            },
+            targetSelectionRange = {
+                start = { line = 1, character = 6 },
+                ["end"] = { line = 1, character = 12 },
+            },
+        }, data)
+
+        local ch_data = {}
+        lsp_obj:_processCallHierarchyResult({
+            {
+                from = {
+                    uri = "file:///tmp/caller.lua",
+                    range = {
+                        start = { line = 10, character = 0 },
+                        ["end"] = { line = 12, character = 0 },
+                    },
+                    selectionRange = {
+                        start = { line = 10, character = 4 },
+                        ["end"] = { line = 10, character = 10 },
+                    },
+                },
+                fromRanges = {
+                    {
+                        start = { line = 11, character = 2 },
+                        ["end"] = { line = 11, character = 8 },
+                    },
+                },
+            },
+        }, ch_data, true)
+
+        local ch_range = ch_data["file:///tmp/caller.lua"].range[1]
+        local link_range = data["file:///tmp/target.lua"].range[1]
+        return {
+            ready = ready,
+            link_sel_char = link_range and link_range.selection_start.character,
+            ch_has_sel = ch_range and ch_range.selection_start ~= nil and ch_range.selection_finish ~= nil,
+        }
+    ]])
+    h.eq(true, result.ready)
+    h.eq(6, result.link_sel_char)
+    h.eq(true, result.ch_has_sel)
+end
+
+T["controller"]["search preserves Lua character classes with ignore_case"] = function()
+    local result = child.lua([[
+        local search = require("LspUI.layer.search")
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+            "   ",
+            "Hello123",
+            "abc",
+        })
+        local state = search.new_state()
+        state.pattern = "%D%S+"
+        search.update_matches(buf, state, true)
+        return {
+            count = state.match_count,
+            line0 = state.matches[0] or false,
+            line1 = state.matches[1] or false,
+            line2 = state.matches[2] or false,
+        }
+    ]])
+    h.eq(2, result.count)
+    h.eq(false, result.line0)
+    h.eq(true, result.line1)
+    h.eq(true, result.line2)
+end
+
+T["controller"]["search treats %b delimiters as literals with ignore_case"] = function()
+    local result = child.lua([[
+        local search = require("LspUI.layer.search")
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "%a", "xyz" })
+        local state = search.new_state()
+        state.pattern = "%b%A"
+        search.update_matches(buf, state, true)
+        return { count = state.match_count, line0 = state.matches[0] or false }
+    ]])
+    h.eq(1, result.count)
+    h.eq(true, result.line0)
 end
 
 return T

@@ -38,6 +38,9 @@ end
 --- @param buffer_id integer? buffer's id, if nil, clear all buffers
 function M.clear_render(buffer_id)
     if buffer_id then
+        if not api.nvim_buf_is_valid(buffer_id) then
+            return
+        end
         fn.sign_unplace(global.lightbulb.sign_group, { buffer = buffer_id })
     else
         fn.sign_unplace(global.lightbulb.sign_group)
@@ -55,7 +58,9 @@ end
 
 -- unregister the sign
 function M.unregister_sign()
-    fn.sign_undefine(global.lightbulb.sign_name)
+    if #fn.sign_getdefined(global.lightbulb.sign_name) > 0 then
+        fn.sign_undefine(global.lightbulb.sign_name)
+    end
 end
 
 -- this function will request all lsp clients
@@ -96,16 +101,28 @@ end
 --- @return fun() func 调用即触发一次 code_action 检查
 --- @return fun()? cleanup 防抖 timer 的清理函数；未启用防抖时为 nil
 local function debounce_func(buffer_id)
-    local _rq_cb = function(result)
-        M.clear_render(buffer_id)
-        if result then
-            local line = fn.line(".")
-            M.render(buffer_id, line)
-        end
-    end
-
     local func = function()
-        M.request(buffer_id, _rq_cb)
+        if
+            not api.nvim_buf_is_valid(buffer_id)
+            or api.nvim_get_current_buf() ~= buffer_id
+            or api.nvim_get_mode().mode:match("^[iR]")
+        then
+            return
+        end
+        local request_line = api.nvim_win_get_cursor(0)[1]
+        M.request(buffer_id, function(result)
+            if
+                not api.nvim_buf_is_valid(buffer_id)
+                or api.nvim_get_current_buf() ~= buffer_id
+                or api.nvim_get_mode().mode:match("^[iR]")
+            then
+                return
+            end
+            M.clear_render(buffer_id)
+            if result and api.nvim_win_get_cursor(0)[1] == request_line then
+                M.render(buffer_id, request_line)
+            end
+        end)
     end
 
     local debounce_time = config.options.lightbulb.debounce
@@ -116,22 +133,27 @@ local function debounce_func(buffer_id)
     return tools.debounce(func, delay)
 end
 
--- 存储每个 buffer 的清理函数
+-- 存储每个 buffer 的清理函数和 augroup id
 --- @type table<integer, fun()>
 local buffer_cleanups = {}
+--- @type table<integer, integer>
+local buffer_groups = {}
 
---- 注册全局 LspAttach 监听 + 每 buffer 的 CursorHold/InsertEnter/BufDelete autocmd
+--- 注册全局 LspAttach 监听 + 每 buffer 的 CursorHold/InsertEnter/BufDelete/BufWipeout autocmd
 function M.autocmd()
     local lightbulb_group =
         api.nvim_create_augroup(autogroup_name, { clear = true })
 
-    local function _tmp()
-        -- get current buffer
-        local current_buffer = api.nvim_get_current_buf()
+    local function _tmp(args)
+        local current_buffer = args and args.buf or api.nvim_get_current_buf()
+        if not api.nvim_buf_is_valid(current_buffer) then
+            return
+        end
         local group_id = api.nvim_create_augroup(
             "Lspui_lightBulb_" .. tostring(current_buffer),
             { clear = true }
         )
+        buffer_groups[current_buffer] = group_id
 
         local new_func, cleanup = debounce_func(current_buffer)
 
@@ -156,12 +178,15 @@ function M.autocmd()
             group = group_id,
             buffer = current_buffer,
             callback = function()
+                if buffer_cleanups[current_buffer] then
+                    buffer_cleanups[current_buffer]()
+                end
                 M.clear_render(current_buffer)
             end,
             desc = tools.command_desc("Lightbulb update when InsertEnter"),
         })
 
-        api.nvim_create_autocmd({ "BufDelete" }, {
+        api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
             group = group_id,
             buffer = current_buffer,
             callback = function()
@@ -170,7 +195,8 @@ function M.autocmd()
                     buffer_cleanups[current_buffer]()
                     buffer_cleanups[current_buffer] = nil
                 end
-                api.nvim_del_augroup_by_id(group_id)
+                buffer_groups[current_buffer] = nil
+                pcall(api.nvim_del_augroup_by_id, group_id)
             end,
             desc = tools.command_desc(
                 "Lightbulb delete autocmd when BufDelete"
@@ -186,7 +212,7 @@ function M.autocmd()
     })
 end
 
---- 反注册：清理所有 buffer 的防抖 timer，并删除 autogroup
+--- 反注册：清理所有 buffer 的防抖 timer，删除所有 autogroup 并清除 sign
 function M.un_autocmd()
     -- 清理所有 buffer 的防抖计时器
     for _, cleanup in pairs(buffer_cleanups) do
@@ -196,7 +222,13 @@ function M.un_autocmd()
     end
     buffer_cleanups = {}
 
-    api.nvim_del_augroup_by_name(autogroup_name)
+    for _, group_id in pairs(buffer_groups) do
+        pcall(api.nvim_del_augroup_by_id, group_id)
+    end
+    buffer_groups = {}
+
+    M.clear_render()
+    pcall(api.nvim_del_augroup_by_name, autogroup_name)
 end
 
 return M
