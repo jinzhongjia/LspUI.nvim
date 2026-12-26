@@ -44,7 +44,12 @@ local function lowercase_pattern(pattern)
     local len = #pattern
     while i <= len do
         local ch = pattern:sub(i, i)
-        if ch == "%" and i < len then
+        if ch == "%" and pattern:sub(i + 1, i + 1) == "b" and i + 3 <= len then
+            -- `%bxy`: x and y are literal delimiters, lowered like ordinary
+            -- characters (the subject line is lowered too)
+            table.insert(out, "%b" .. pattern:sub(i + 2, i + 3):lower())
+            i = i + 4
+        elseif ch == "%" and i < len then
             table.insert(out, pattern:sub(i, i + 1))
             i = i + 2
         else

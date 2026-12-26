@@ -599,4 +599,18 @@ T["controller"]["search preserves Lua character classes with ignore_case"] = fun
     h.eq(true, result.line2)
 end
 
+T["controller"]["search treats %b delimiters as literals with ignore_case"] = function()
+    local result = child.lua([[
+        local search = require("LspUI.layer.search")
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "%a", "xyz" })
+        local state = search.new_state()
+        state.pattern = "%b%A"
+        search.update_matches(buf, state, true)
+        return { count = state.match_count, line0 = state.matches[0] or false }
+    ]])
+    h.eq(1, result.count)
+    h.eq(true, result.line0)
+end
+
 return T

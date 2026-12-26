@@ -113,9 +113,11 @@ end
 --- @param buffer_id integer
 --- @param _win integer window id (unused)
 --- @param _client_name string|nil client name (unused)
---- @param offset_encoding string|nil LSP offset encoding
-function M.render(data, buffer_id, _win, _client_name, offset_encoding)
-    local info = sig_lib.build_signature_info(data, offset_encoding)
+--- @param _offset_encoding string|nil LSP position encoding (unused: label offsets are UTF-16)
+function M.render(data, buffer_id, _win, _client_name, _offset_encoding)
+    local info = -- ParameterInformation.label offsets are always UTF-16 per the LSP spec,
+    -- regardless of the negotiated position encoding
+    sig_lib.build_signature_info(data, "utf-16")
     cached_signature_info[buffer_id] = info
 
     local active_label = sig_lib.get_active_parameter_label(info)

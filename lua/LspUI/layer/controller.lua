@@ -1275,8 +1275,17 @@ function ClassController:Go(method_name, buffer_id, params, origin_win)
         -- 清理上一次查询遗留的选中与搜索状态
         self._current_item = {}
         local sub_buf = self._subView:GetBufID()
-        if self._search_state and self._search_state.enabled and sub_buf then
-            search.clear_search(sub_buf, self._search_state)
+        if self._search_state and self._search_state.enabled then
+            if sub_buf then
+                search.clear_search(sub_buf, self._search_state)
+            else
+                -- previous view was closed: its buffer is gone, state is stale
+                self._search_state.enabled = false
+                self._search_state.pattern = ""
+                self._search_state.matches = {}
+                self._search_state.match_count = 0
+                self._search_state.current_index = 0
+            end
         end
         if self._virtual_scroll then
             self._virtual_scroll.search_mode = false
